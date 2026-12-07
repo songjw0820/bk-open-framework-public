@@ -1,0 +1,129 @@
+diff --git a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c
+index 99156c9c1..b0517d395 100644
+--- a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c
++++ b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c
+@@ -319,13 +319,50 @@ typedef struct {
+ #ifndef ALLOC_FIX_EP_LOCAL_IDX_ENABLE
+ #define ALLOC_FIX_EP_LOCAL_IDX_ENABLE 1
+ 
++#if CONFIG_USB_HOST_FIFO_LAYOUT_4BULK
++/* Four 512-byte bulk slots instead of three 1024-byte ones. Needed when a
++ * CDC-ECM netif (bulk in+out) and a vendor AT channel (bulk in+out) run on the
++ * same composite device: four MPS-512 endpoints all map to the big-packet band,
++ * and the default layout has only three slots there.
++ *
++ * Usable local indices are 1..7, not 1..8: pipe_pool[] is indexed by the
++ * hardware ep index and sized CONFIG_USBHOST_PIPE_NUM (8), and the bridge drain
++ * loop walks ep 1..7, so completions on ep 8 would never be delivered. This
++ * layout therefore ends the small band at 8 (exclusive) and leaves the
++ * 128/256 band empty, as the default layout already does.
++ *
++ * Reserved sizes per slot, matching the offsets the init loop programs:
++ *   ep0      addr    0  size  64, 128 reserved
++ *   ep1..4   addr  256/896/1536/2176  size 512, 640 reserved each
++ *   ep5..7   addr 2704/2784/2864      size  64,  80 reserved each
++ * Top of the used region is 2928 of 4096 bytes.
++ *
++ * Note the size written here is only the reservation: usbh_pipe_alloc_epx()
++ * re-writes TXFIFOSZ/RXFIFOSZ from the endpoint's real MPS at bind time. A
++ * 1024-byte endpoint landing in 1..4 would declare SIZE_1024 and overrun the
++ * next slot, which is why this layout is opt-in per project. */
++#define SZ_512_TO_1024_EP_BASE_INDEX 1
++#define SZ_512_TO_1024_EP_MAX_INDEX  5
++#define SZ_512_TO_1024_E_OFFSET      512
++#define SZ_512_TO_1024_FIFOSZ        USB_TXFIFOSZ_SIZE_512
++
++#define SZ_8_TO_64_EP_BASE_INDEX     5
++#define SZ_8_TO_64_EP_MAX_INDEX      8
++#define SZ_8_TO_64_E_OFFSET          64
++#define SZ_8_TO_64_FIFOSZ            USB_TXFIFOSZ_SIZE_64
++
++#define SZ_128_TO_256_EP_BASE_INDEX  CONIFG_USB_MUSB_PIPE_NUM
++#define SZ_128_TO_256_EP_MAX_INDEX   CONIFG_USB_MUSB_PIPE_NUM
++#define SZ_128_TO_256_E_OFFSET       256
++#define SZ_128_TO_256_FIFOSZ         USB_TXFIFOSZ_SIZE_256
++#else
+ /*
+  * 1024bytes & 512bytes:
+  */
+ #define SZ_512_TO_1024_EP_BASE_INDEX 1
+ #define SZ_512_TO_1024_EP_MAX_INDEX USBEPToIndex(USB_EP_4)
+ #define SZ_512_TO_1024_E_OFFSET 1024
+-#define USB_TXFIFOSZ_SIZE_1024 USB_TXFIFOSZ_SIZE_1024
++#define SZ_512_TO_1024_FIFOSZ USB_TXFIFOSZ_SIZE_1024
+ 
+ /*
+  * 64bytes:
+@@ -333,14 +370,15 @@ typedef struct {
+ #define SZ_8_TO_64_EP_BASE_INDEX USBEPToIndex(USB_EP_4)
+ #define SZ_8_TO_64_EP_MAX_INDEX CONIFG_USB_MUSB_PIPE_NUM
+ #define SZ_8_TO_64_E_OFFSET 64
+-#define USB_TXFIFOSZ_SIZE_64 USB_TXFIFOSZ_SIZE_128
++#define SZ_8_TO_64_FIFOSZ USB_TXFIFOSZ_SIZE_128
+ 
+ /* 256bytes:
+  */
+ #define SZ_128_TO_256_EP_BASE_INDEX CONIFG_USB_MUSB_PIPE_NUM
+ #define SZ_128_TO_256_EP_MAX_INDEX CONIFG_USB_MUSB_PIPE_NUM
+ #define SZ_128_TO_256_E_OFFSET 256
+-#define USB_TXFIFOSZ_SIZE_256 USB_TXFIFOSZ_SIZE_256
++#define SZ_128_TO_256_FIFOSZ USB_TXFIFOSZ_SIZE_256
++#endif
+ #endif
+ 
+ typedef enum {
+@@ -1643,23 +1681,23 @@ int usb_hc_mhdrc_register_init(void)
+          * share the encoding (USB_RXFIFOSZ_SIZE_n == USB_TXFIFOSZ_SIZE_n). */
+         if(i < SZ_512_TO_1024_EP_MAX_INDEX) {
+             fifo_offset += 128;
+-            HWREGB(USB_BASE + MUSB_TXFIFOSZ_OFFSET) = USB_TXFIFOSZ_SIZE_1024;
++            HWREGB(USB_BASE + MUSB_TXFIFOSZ_OFFSET) = SZ_512_TO_1024_FIFOSZ;
+             HWREGH(USB_BASE + MUSB_TXFIFOADD_OFFSET) = (fifo_offset >> 3);
+-            HWREGB(USB_BASE + MUSB_RXFIFOSZ_OFFSET) = USB_TXFIFOSZ_SIZE_1024;
++            HWREGB(USB_BASE + MUSB_RXFIFOSZ_OFFSET) = SZ_512_TO_1024_FIFOSZ;
+             HWREGH(USB_BASE + MUSB_RXFIFOADD_OFFSET) = (fifo_offset >> 3);
+             fifo_offset += SZ_512_TO_1024_E_OFFSET;
+         } else if(i < SZ_8_TO_64_EP_MAX_INDEX){
+             fifo_offset += 16;
+-            HWREGB(USB_BASE + MUSB_TXFIFOSZ_OFFSET) = USB_TXFIFOSZ_SIZE_64;
++            HWREGB(USB_BASE + MUSB_TXFIFOSZ_OFFSET) = SZ_8_TO_64_FIFOSZ;
+             HWREGH(USB_BASE + MUSB_TXFIFOADD_OFFSET) = (fifo_offset >> 3);
+-            HWREGB(USB_BASE + MUSB_RXFIFOSZ_OFFSET) = USB_TXFIFOSZ_SIZE_64;
++            HWREGB(USB_BASE + MUSB_RXFIFOSZ_OFFSET) = SZ_8_TO_64_FIFOSZ;
+             HWREGH(USB_BASE + MUSB_RXFIFOADD_OFFSET) = (fifo_offset >> 3);
+             fifo_offset += SZ_8_TO_64_E_OFFSET;
+         } else {
+             fifo_offset += 16;
+-            HWREGB(USB_BASE + MUSB_TXFIFOSZ_OFFSET) = USB_TXFIFOSZ_SIZE_256;
++            HWREGB(USB_BASE + MUSB_TXFIFOSZ_OFFSET) = SZ_128_TO_256_FIFOSZ;
+             HWREGH(USB_BASE + MUSB_TXFIFOADD_OFFSET) = (fifo_offset >> 3);
+-            HWREGB(USB_BASE + MUSB_RXFIFOSZ_OFFSET) = USB_TXFIFOSZ_SIZE_256;
++            HWREGB(USB_BASE + MUSB_RXFIFOSZ_OFFSET) = SZ_128_TO_256_FIFOSZ;
+             HWREGH(USB_BASE + MUSB_RXFIFOADD_OFFSET) = (fifo_offset >> 3);
+             fifo_offset += SZ_128_TO_256_E_OFFSET;
+         }
+@@ -2017,10 +2055,24 @@ static uint8_t usbh_pipe_alloc_ep_local_index(uint16_t fifosize)
+ 
+     switch(fifosize)
+     {
++#if CONFIG_USB_HOST_FIFO_LAYOUT_4BULK
++        case USB_TXFIFOSZ_SIZE_1024:
++            /* The big-packet slots only reserve 512 bytes under this layout, and
++             * usbh_pipe_alloc_epx() would program SIZE_1024 from the endpoint's
++             * real MPS and overrun the next slot. Fail the allocation instead so
++             * the mismatch shows up as a refused endpoint, not as corruption. */
++            USB_LOG_ERR("%s mps 1024 ep rejected: 4bulk fifo layout reserves 512\r\n", __func__);
++            ep_local_index = CONIFG_USB_MUSB_PIPE_NUM;
++            break;
++        case USB_TXFIFOSZ_SIZE_512:
++            ep_local_index = usbh_get_ep_local_index(SZ_512_TO_1024_EP_BASE_INDEX, SZ_512_TO_1024_EP_MAX_INDEX);
++            break;
++#else
+         case USB_TXFIFOSZ_SIZE_512:
+         case USB_TXFIFOSZ_SIZE_1024:
+             ep_local_index = usbh_get_ep_local_index(SZ_512_TO_1024_EP_BASE_INDEX, SZ_512_TO_1024_EP_MAX_INDEX);
+             break;
++#endif
+         case USB_TXFIFOSZ_SIZE_8:
+         case USB_TXFIFOSZ_SIZE_16:
+         case USB_TXFIFOSZ_SIZE_32:

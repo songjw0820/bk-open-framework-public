@@ -1,0 +1,9 @@
+menu "BK Open Framework: esp_qrcode (Espressif QR Code Generator)"
+    config BK_OF_ESP_QRCODE_ENABLE
+        bool "Enable esp_qrcode (QR code generation via bk_esp_compat)"
+        default y
+        depends on BK_OF_ESP_COMPAT_ENABLE
+        help
+            Port of espressif/qrcode using bk_esp_compat (esp_err, esp_log)
+            and Project Nayuki's QR Code generator library.
+endmenu

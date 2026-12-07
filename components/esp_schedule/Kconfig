@@ -1,0 +1,51 @@
+menu "ESP Schedule Configuration"
+
+    config ESP_SCHEDULE_ENABLE
+        bool "Enable esp_schedule component"
+        default y
+        depends on BK_OF_ESP_COMPAT_ENABLE && BK_OF_PORT_ENABLE && BK_OF_COMMON_ENABLE
+        help
+            Enable the ported espressif/esp_schedule component bridged via
+            bk_esp_compat.
+
+    config ESP_SCHEDULE_DISABLE_DEFAULT_PORT
+        bool "Do not build the default port"
+        depends on ESP_SCHEDULE_ENABLE
+        default n
+        help
+            Exclude esp_schedule_init() and the default port implementations
+            from the build.
+
+    config ESP_SCHEDULE_ENABLE_DAYLIGHT
+        bool "Enable Daylight (Sunrise/Sunset) Schedules"
+        depends on ESP_SCHEDULE_ENABLE
+        default n
+        help
+            Enable support for sunrise and sunset based schedules. Requires
+            esp_daylight component.
+
+    config ESP_SCHEDULE_ENABLE_SNTP
+        bool "Start SNTP from esp_schedule_init()"
+        depends on ESP_SCHEDULE_ENABLE
+        default n
+        help
+            Whether the default port starts SNTP when esp_schedule_init()
+            installs it.
+
+    config ESP_SCHEDULE_LOG_LEVEL_OVERRIDE
+        bool "Set a log level for esp_schedule separate from the global one"
+        depends on ESP_SCHEDULE_ENABLE
+        default n
+        help
+            Give esp_schedule its own log level ceiling.
+
+    config ESP_SCHEDULE_LOG_LEVEL
+        int "esp_schedule log level"
+        depends on ESP_SCHEDULE_LOG_LEVEL_OVERRIDE
+        range -1 4
+        default 2
+        help
+            Highest severity esp_schedule will emit: -1 none, 0 error, 1 warn,
+            2 info, 3 debug, 4 verbose.
+
+endmenu

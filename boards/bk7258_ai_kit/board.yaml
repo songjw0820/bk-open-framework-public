@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+name: bk7258_ai_kit
+board: bk7258_ai_kit
+chip: BK7258
+package: QFN88_9x9
+ownership: framework
+build_mode: self_contained
+sdk_ref: release/v3.1.1.10
+sdk_peeled_commit_sha: 398cab28b938e69ba2071a597daf00845dd080b6
+
+# Verified against AIDK_AI玩具开发板_原理图.pdf (BK7258 AI Demo REV V1.0, 2025-03-17)
+uarts:
+  uart0:
+    usage: console_and_download_ch340e
+    tx_gpio: 11
+    rx_gpio: 10
+  uart1:
+    usage: nfc_mfrc522_and_expansion_cn1
+    tx_gpio: 0
+    rx_gpio: 1
+
+i2c_buses:
+  i2c1:
+    scl_gpio: 20
+    sda_gpio: 21
+    devices:
+      - name: sc7a20htr_gsensor
+        int1_gpio: 48
+  i2c2:
+    scl_gpio: 42
+    sda_gpio: 43
+    devices:
+      - name: dvp_camera_sccb
+      - name: lcd_touch_cn5
+        int_gpio: 46
+        cs_gpio: 47
+
+displays:
+  dual_qspi_lcd_160x160:
+    backlight_pwm_gpio: 25
+    rst_gpio: 45
+    te_gpio: 44
+    lcd1_qspi0:
+      clk_gpio: 2
+      cs_gpio: 3
+      d0_gpio: 4
+      d1_gpio: 5
+      d2_gpio: 6
+      d3_gpio: 7
+    lcd2_qspi1:
+      clk_gpio: 22
+      cs_gpio: 23
+      d0_gpio: 24
+
+camera_dvp:
+  connector: 24pin_h1
+  sensors_supported: [GC2145, GC2053, HM1055]
+  pwr_ctl_gpio: 49
+  mclk_gpio: 27
+  rst_gpio: 28
+  pclk_gpio: 29
+  hsync_gpio: 30
+  vsync_gpio: 31
+  data_gpios: [32, 33, 34, 35, 36, 37, 38, 39]
+  i2c_bus: i2c2
+
+audio:
+  mics: 2
+  aec_loopback: true
+  pa_chip: HT6873
+  pa_mute_gpio: 50
+
+storage:
+  sd_nand:
+    capacity_gb: 1
+    clk_gpio: 14
+    cmd_gpio: 15
+    data_gpios: [16, 17, 18, 19]
+
+nfc:
+  chip: MFRC522
+  default_bus: uart1
+  irq_gpio: 53
+  mx_gpio: 54
+  dtrq_gpio: 55
+
+gpio_peripherals:
+  buttons:
+    key1_gpio: 12
+    key2_gpio: 13
+    key3_gpio: 8
+  leds:
+    led1_red_gpio: 40
+    led2_green_gpio: 41
+  motor_gpio: 9
+
+power:
+  charger_chip: ETA4322
+  vbat_adc_channel: 0
+  usb_5v_det_gpio: 51
+  chg_full_det_gpio: 26
+  ldo_3v3_en_gpio: 52
+
+cp_templates:
+  minimal:
+    source: sdk
+    repository: https://github.com/bekencorp/bk_avdk_smp.git
+    path: projects/app/cp
+
+capabilities:
+  wifi_sta:
+    verify_state: static_verified
+    notes: "BK7258 SoC Wi-Fi 6 + Armino v3.1.1.10"
+  ble_prov:
+    verify_state: static_verified
+    notes: "BK7258 SoC BLE 5.4 + Armino v3.1.1.10"
+  audio_codec:
+    verify_state: static_verified
+    notes: "Dual MIC (with AEC loopback) + HT6873 PA (MUTE=GPIO50) verified in schematic"
+  camera_dvp_csi:
+    verify_state: static_verified
+    notes: "24-pin DVP camera interface (GPIO27..39, PWR_CTL=GPIO49, I2C2) verified in schematic"
+  display_lvgl:
+    verify_state: static_verified
+    notes: "Dual 160x160 QSPI LCD + BL_PWM=GPIO25 + Touch I2C2 verified in schematic"
+  button_gpio:
+    verify_state: static_verified
+    notes: "KEY1=GPIO12, KEY2=GPIO13, KEY3=GPIO8 verified in schematic"
+  led_gpio:
+    verify_state: static_verified
+    notes: "LED1(Red)=GPIO40, LED2(Green)=GPIO41 verified in schematic"
+  battery_adc:
+    verify_state: static_verified
+    notes: "VBAT ADC0 + ETA4322 5V_DET=GPIO51, FULL_DET=GPIO26 verified in schematic"
+  i2c_bus:
+    verify_state: static_verified
+    notes: "I2C1(GPIO20/21 SC7A20HTR), I2C2(GPIO42/43 Camera/Touch) verified in schematic"

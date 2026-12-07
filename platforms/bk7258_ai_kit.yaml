@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+name: bk7258_ai_kit
+chip: BK7258
+board: bk7258_ai_kit
+profile: minimal
+sdk:
+  repository: https://github.com/bekencorp/bk_avdk_smp.git
+  ref: release/v3.1.1.10
+  tag_object_sha: 398cab28b938e69ba2071a597daf00845dd080b6
+  peeled_commit_sha: 398cab28b938e69ba2071a597daf00845dd080b6
+solution: null
+cp_template:
+  source: sdk
+  path: projects/app/cp
+verification:
+  sdk_peeled_commit_sha: 398cab28b938e69ba2071a597daf00845dd080b6
+  ap_cp_build: pending_v3_1_1_sdk_checkout
+components:
+  - bk_common
+  - bk_port
+  - bk_core_event
+  - bk_storage
+  - bk_board
+  - bk_net
+  - bk_button
+  - bk_led_effect
+  - bk_esp_compat
+  - esp_qrcode
+  - esp_schedule

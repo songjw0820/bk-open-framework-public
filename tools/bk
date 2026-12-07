@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""bk-open-framework CLI entry point (list-profiles, doctor, fetch)."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import shutil
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.bk_fetch import build_fetch_plan, execute_fetch_plan
+from tools.bk_manifest import (
+    ManifestValidationError,
+    list_manifests,
+    load_manifest,
+    verify_git_checkout_sha,
+)
+from tools.bk_prebuilt import (
+    DEFAULT_MANIFEST_REL,
+    DEFAULT_PREBUILT_DIR_REL,
+    fetch_prebuilt_components,
+    verify_prebuilt_state,
+)
+
+
+PLATFORMS_DIR = REPO_ROOT / "platforms"
+
+
+def _resolve_manifest_path(profile_arg: str) -> Path:
+    candidate = PLATFORMS_DIR / f"{profile_arg}.yaml"
+    if candidate.is_file():
+        return candidate
+    for path in list_manifests(PLATFORMS_DIR):
+        data = load_manifest(path)
+        if data["name"] == profile_arg or data["profile"] == profile_arg:
+            return path
+    raise ManifestValidationError(f"Unknown profile '{profile_arg}'")
+
+
+def cmd_list_profiles(_args: argparse.Namespace) -> int:
+    for path in list_manifests(PLATFORMS_DIR):
+        data = load_manifest(path)
+        sol_state = "none" if data["solution"] is None else data["solution"]["ref"]
+        print(
+            f"{data['name']}\tchip={data['chip']}\tprofile={data['profile']}\t"
+            f"sdk={data['sdk']['ref']}@{data['sdk']['peeled_commit_sha'][:8]}\t"
+            f"solution={sol_state}"
+        )
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    manifest_path = _resolve_manifest_path(args.profile)
+    manifest = load_manifest(manifest_path)
+    profile = manifest["profile"]
+
+    if profile == "minimal" and args.solution_dir:
+        print(
+            "ERROR: minimal profile forbids --solution-dir (100% isolated from bk_solution_ai)",
+            file=sys.stderr,
+        )
+        return 2
+
+    cp_tpl = f"{manifest['cp_template']['source']}:{manifest['cp_template']['path']}"
+    sol_dep = "none" if manifest["solution"] is None else manifest["solution"]["peeled_commit_sha"]
+    toolchain = shutil.which("arm-none-eabi-gcc") or "not_found_in_path"
+
+    print(f"manifest={manifest_path.name}")
+    print(f"name={manifest['name']}")
+    print(f"profile={profile}")
+    print(f"sdk_peeled_commit_sha={manifest['sdk']['peeled_commit_sha']}")
+    print(f"solution_dependency={sol_dep}")
+    print(f"cp_template={cp_tpl}")
+    print(f"toolchain_arm_none_eabi_gcc={toolchain}")
+
+    if args.sdk_dir:
+        sdk_dir = Path(args.sdk_dir)
+        verify_git_checkout_sha(sdk_dir, manifest["sdk"]["peeled_commit_sha"], "SDK")
+        if profile == "minimal":
+            cp_dir = sdk_dir / manifest["cp_template"]["path"]
+            if not cp_dir.is_dir():
+                raise ManifestValidationError(f"Missing minimal CP template directory: {cp_dir}")
+        print(f"sdk_checkout_verified={sdk_dir}")
+
+    if args.solution_dir:
+        sol_dir = Path(args.solution_dir)
+        verify_git_checkout_sha(
+            sol_dir,
+            manifest["solution"]["peeled_commit_sha"],
+            "Solution",
+        )
+        cp_dir = sol_dir / manifest["cp_template"]["path"]
+        if not cp_dir.is_dir():
+            raise ManifestValidationError(f"Missing robot CP template directory: {cp_dir}")
+        print(f"solution_checkout_verified={sol_dir}")
+
+    if manifest.get("sdk_patches") is not None:
+        from tools.sdk_patch.apply_sdk_patches import load_and_validate_patch_manifest
+        patch_manifest = REPO_ROOT / manifest["sdk_patches"]["manifest"]
+        patch_info = load_and_validate_patch_manifest(patch_manifest)
+        if patch_info["base_peeled_commit_sha"] != manifest["sdk"]["peeled_commit_sha"]:
+            raise ManifestValidationError(
+                "Patch manifest base_peeled_commit_sha does not match platform sdk.peeled_commit_sha"
+            )
+        print(f"sdk_patches_verified={len(patch_info['patches'])} ({patch_manifest.relative_to(REPO_ROOT)})")
+
+    prebuilt_manifest = Path(args.prebuilt_manifest) if args.prebuilt_manifest else (REPO_ROOT / DEFAULT_MANIFEST_REL)
+    if args.prebuilt_manifest or prebuilt_manifest.is_file():
+        prebuilt_dir = Path(args.prebuilt_dir) if args.prebuilt_dir else (REPO_ROOT / DEFAULT_PREBUILT_DIR_REL)
+        verified_prebuilts = verify_prebuilt_state(
+            repo_root=REPO_ROOT,
+            manifest_path=prebuilt_manifest,
+            dest_root=prebuilt_dir,
+            platform_manifest=manifest,
+            require_extracted_for_sourceless=True,
+        )
+        summary = ",".join(verified_prebuilts) if verified_prebuilts else "manifest_only"
+        print(f"prebuilt_verified={summary}")
+
+    return 0
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    manifest_path = _resolve_manifest_path(args.profile)
+    manifest = load_manifest(manifest_path)
+    dest_root = Path(args.dest_dir)
+    plan = build_fetch_plan(manifest, dest_root)
+    messages = execute_fetch_plan(plan, dry_run=args.dry_run)
+    for msg in messages:
+        print(msg)
+    return 0
+
+
+def cmd_fetch_prebuilt(args: argparse.Namespace) -> int:
+    manifest_path = Path(args.manifest)
+    dest_root = Path(args.dest_dir)
+    local_dir = Path(args.local_dir) if args.local_dir else None
+    messages = fetch_prebuilt_components(
+        manifest_path=manifest_path,
+        dest_root=dest_root,
+        components=args.component,
+        local_dir=local_dir,
+        dry_run=args.dry_run,
+    )
+    for msg in messages:
+        print(msg)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="bk", description="bk-open-framework CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("list-profiles", help="List locked platform profiles")
+
+    p_doc = sub.add_parser("doctor", help="Validate manifest isolation and optional checkouts")
+    p_doc.add_argument("--profile", required=True, help="Profile name (e.g. bk7259_minimal or bk7259_robot)")
+    p_doc.add_argument("--sdk-dir", help="Optional path to local bk_avdk_smp checkout")
+    p_doc.add_argument("--solution-dir", help="Optional path to local bk_solution_ai checkout")
+    p_doc.add_argument("--prebuilt-manifest", help="Optional path to prebuilt/manifest.yaml")
+    p_doc.add_argument("--prebuilt-dir", help="Optional path to extracted prebuilt directory")
+
+    p_fetch = sub.add_parser("fetch", help="Fetch locked SDK (and solution for robot profile)")
+    p_fetch.add_argument("--profile", required=True, help="Profile name")
+    p_fetch.add_argument(
+        "--dest-dir",
+        default=str(REPO_ROOT / "external"),
+        help="Destination directory for external repositories",
+    )
+    p_fetch.add_argument("--dry-run", action="store_true", help="Print fetch plan without cloning")
+
+    p_pb = sub.add_parser("fetch-prebuilt", help="Fetch and verify prebuilt component archives (.a)")
+    p_pb.add_argument(
+        "--manifest",
+        default=str(REPO_ROOT / DEFAULT_MANIFEST_REL),
+        help="Path to prebuilt manifest YAML (default: prebuilt/manifest.yaml)",
+    )
+    p_pb.add_argument(
+        "--component",
+        action="append",
+        help="Component name to fetch (repeatable; defaults to all components in manifest)",
+    )
+    p_pb.add_argument(
+        "--dest-dir",
+        default=str(REPO_ROOT / DEFAULT_PREBUILT_DIR_REL),
+        help="Destination directory for extracted prebuilt libraries",
+    )
+    p_pb.add_argument(
+        "--local-dir",
+        help="Optional local directory containing .tar.gz archives (offline / CI verification)",
+    )
+    p_pb.add_argument("--dry-run", action="store_true", help="Print fetch plan without downloading")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "list-profiles":
+            return cmd_list_profiles(args)
+        if args.command == "doctor":
+            return cmd_doctor(args)
+        if args.command == "fetch":
+            return cmd_fetch(args)
+        if args.command == "fetch-prebuilt":
+            return cmd_fetch_prebuilt(args)
+    except ManifestValidationError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

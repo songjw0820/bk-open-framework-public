@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Paths stripped when exporting the internal source tree to the public/delivery repo.
+schema_version: 1
+strip_paths:
+  - components/bk_net_diag/src
+  - components/bk_net_diag/tests
+  - components/bk_carplay/src
+  - components/bk_carplay/airplay
+  - components/bk_carplay/airplay_compat
+  - components/bk_carplay/tests
+  - .github/workflows/release-prebuilt.yml
+exclude_top_level:
+  - .git
+  - .build
+  - build
+  - dist
+  - external
+  - .worktrees
+  - __pycache__

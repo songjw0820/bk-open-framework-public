@@ -1,0 +1,95 @@
+diff --git a/ap/components/bk_usb/CMakeLists.txt b/ap/components/bk_usb/CMakeLists.txt
+index 5fda0da0..c1036f09 100755
+--- a/ap/components/bk_usb/CMakeLists.txt
++++ b/ap/components/bk_usb/CMakeLists.txt
+@@ -200,6 +200,25 @@ if (CONFIG_USB)
+ 			)
+ 		endif() # CONFIG_USB_CDC
+ 
++		if (CONFIG_USBH_CDC_ECM)
++			list(APPEND incs
++				${BK_CHERRYUSB_DIR}/platform/lwip
++			)
++			list(APPEND srcs
++				${BK_CHERRYUSB_DIR}/class/cdc/usbh_cdc_ecm.c
++				${BK_CHERRYUSB_DIR}/platform/lwip/usbh_lwip.c
++			)
++			# usbh_lwip.c has a #warning advising LWIP_TCPIP_CORE_LOCKING_INPUT=1,
++			# which -Werror turns into a build failure. With it at 0 the file takes
++			# the PBUF_POOL + memcpy path, which is correct, just not zero-copy;
++			# raising it would mean changing the shared lwipopts.h and the input
++			# semantics of every other netif, so downgrade the warning here only.
++			set_source_files_properties(
++				${BK_CHERRYUSB_DIR}/platform/lwip/usbh_lwip.c
++				PROPERTIES COMPILE_FLAGS -Wno-error=cpp
++			)
++		endif() # CONFIG_USBH_CDC_ECM
++
+ 		if (CONFIG_USBH_SERIAL_CH340)
+ 			list(APPEND incs
+ 				bk_usbh_simulate_uart/
+@@ -258,4 +277,9 @@ set(usb_priv_req bk_common driver bk_vfs utf8)
+ if (CONFIG_USBD_MSC_STORAGE_QSPI_NAND)
+ 	list(APPEND usb_priv_req dhara)
+ endif()
++# lwip_intf_v2_1 provides the lwIP headers used by CherryUSB's platform/lwip glue
++# (netif/etharp.h, lwip/dhcp.h) when the CDC-ECM host class is enabled.
++# Listed unconditionally: component requirements are expanded before sdkconfig
++# is available, so CONFIG_* cannot gate REQUIRES/PRIV_REQUIRES.
++set(usb_priv_req ${usb_priv_req} lwip_intf_v2_1)
+ armino_component_register(SRCS "${srcs}" INCLUDE_DIRS "${incs}" PRIV_REQUIRES "${usb_priv_req}")
+diff --git a/ap/components/bk_usb/Kconfig b/ap/components/bk_usb/Kconfig
+index 870c55b4..39ed27e2 100755
+--- a/ap/components/bk_usb/Kconfig
++++ b/ap/components/bk_usb/Kconfig
+@@ -254,6 +254,34 @@ menu "Bk_usb"
+ 			bool "Enable Usb Cdc"
+ 			default n
+ 
++		config USBH_CDC_ECM
++			depends on USB_HOST
++			bool "Enable Usb Host Cdc Ecm"
++			default n
++			help
++				Enable the CherryUSB CDC-ECM host class and its lwIP glue, used to
++				bring up a USB ethernet netif (for example a 4G module exposing
++				CDC-ECM). Requires LWIP_TCPIP_THREAD_STACKSIZE >= 1024.
++
++		config USB_HOST_FIFO_LAYOUT_4BULK
++			depends on USB_HOST
++			bool "Host FIFO layout: 4 bulk slots of 512 bytes"
++			default n
++			help
++				Re-partitions the controller's 4096-byte dynamic FIFO for projects
++				that need four concurrent 512-byte bulk endpoints - for example a
++				CDC-ECM netif (bulk in+out) running in parallel with a vendor AT
++				channel (bulk in+out) on the same composite device.
++
++				The default layout reserves 1024 bytes per big-packet slot and so
++				offers only three of them, which is one short. This option reserves
++				512 bytes for local indices 1..4 and 64 bytes for 5..7, leaving the
++				total inside 4096 bytes.
++
++				Keep this off for projects with 1024-byte endpoints (UVC/UAC
++				isochronous): under this layout a 1024-byte endpoint landing in
++				indices 1..4 would overrun the next slot.
++
+ 		config USB_CHARGE
+ 			bool "Enable Usb Charge"
+ 			default n
+diff --git a/ap/include/components/cherryusb/usb_config.h b/ap/include/components/cherryusb/usb_config.h
+index 6956ba85..90c5ae5a 100755
+--- a/ap/include/components/cherryusb/usb_config.h
++++ b/ap/include/components/cherryusb/usb_config.h
+@@ -163,6 +163,11 @@
+ #define CONFIG_USBHOST_MAX_ENDPOINTS 4
+ #undef CONFIG_USBHOST_PIPE_NUM
+ #define CONFIG_USBHOST_PIPE_NUM 8
++/* CherryUSB's platform/lwip glue selects its netif implementation by platform
++ * macro; derive it from the BK Kconfig switch so only one place is toggled. */
++#if CONFIG_USBH_CDC_ECM
++#define CONFIG_USBHOST_PLATFORM_CDC_ECM
++#endif
+ #ifndef CONFIG_USBHOST_MAX_BUS
+ #define CONFIG_USBHOST_MAX_BUS 1
+ #endif

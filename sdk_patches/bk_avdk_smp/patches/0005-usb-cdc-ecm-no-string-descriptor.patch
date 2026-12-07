@@ -1,0 +1,73 @@
+diff --git a/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ecm.c b/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ecm.c
+index 26c11f382..e74191c9b 100644
+--- a/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ecm.c
++++ b/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ecm.c
+@@ -129,7 +129,10 @@ int usbh_cdc_ecm_get_connect_status(struct usbh_cdc_ecm *cdc_ecm_class)
+ {
+     int ret;
+ 
+-    usbh_int_urb_fill(&cdc_ecm_class->intin_urb, cdc_ecm_class->hport, cdc_ecm_class->intin, g_cdc_ecm_inttx_buffer, 16, USB_OSAL_WAITING_FOREVER, NULL, NULL);
++    /* One-shot notification. Waiting forever misses it when the device sent
++     * NETWORK_CONNECTION before this URB was queued, and then DHCP never
++     * leaves the host. */
++    usbh_int_urb_fill(&cdc_ecm_class->intin_urb, cdc_ecm_class->hport, cdc_ecm_class->intin, g_cdc_ecm_inttx_buffer, 16, 1000, NULL, NULL);
+     ret = usbh_submit_urb(&cdc_ecm_class->intin_urb);
+     if (ret < 0) {
+         return ret;
+@@ -201,16 +204,28 @@ static int usbh_cdc_ecm_connect(struct usbh_hubport *hport, uint8_t intf)
+     }
+ 
+ get_mac:
+-    if (mac_str_idx == 0xff) {
+-        USB_LOG_ERR("Do not find cdc ecm mac string\r\n");
+-        return -1;
++    if (mac_str_idx == 0xff || mac_str_idx == 0) {
++        USB_LOG_WRN("cdc ecm mac string absent, using locally administered MAC\r\n");
++        cdc_ecm_class->mac[0] = 0x02;
++        cdc_ecm_class->mac[1] = 0x00;
++        cdc_ecm_class->mac[2] = 0x5E;
++        cdc_ecm_class->mac[3] = 0x00;
++        cdc_ecm_class->mac[4] = 0x00;
++        cdc_ecm_class->mac[5] = hport->dev_addr;
++        goto mac_ready;
+     }
+ 
+     memset(mac_buffer, 0, 12);
+     ret = usbh_get_string_desc(cdc_ecm_class->hport, mac_str_idx, (uint8_t *)mac_buffer, 12);
+     if (ret < 0) {
+-        USB_LOG_ERR("Failed to read cdc ecm mac string %u, ret:%d\r\n", mac_str_idx, ret);
+-        return ret;
++        USB_LOG_WRN("Failed to read cdc ecm mac string %u, ret:%d, using fallback MAC\r\n", mac_str_idx, ret);
++        cdc_ecm_class->mac[0] = 0x02;
++        cdc_ecm_class->mac[1] = 0x00;
++        cdc_ecm_class->mac[2] = 0x5E;
++        cdc_ecm_class->mac[3] = 0x00;
++        cdc_ecm_class->mac[4] = 0x00;
++        cdc_ecm_class->mac[5] = hport->dev_addr;
++        goto mac_ready;
+     }
+ 
+     for (int i = 0, j = 0; i < 12; i += 2, j++) {
+@@ -223,6 +238,7 @@ get_mac:
+         cdc_ecm_class->mac[j] = (unsigned char)byte;
+     }
+ 
++mac_ready:
+     USB_LOG_INFO("CDC ECM MAC address %02x:%02x:%02x:%02x:%02x:%02x\r\n",
+                  cdc_ecm_class->mac[0],
+                  cdc_ecm_class->mac[1],
+@@ -396,10 +412,12 @@ find_class:
+         goto delete;
+     }
+ 
++    /* Altsetting 1 is already selected. Take one notification if it is still
++     * pending, then start the data path either way. */
+     if (!g_cdc_ecm_class.connect_status) {
+         ret = usbh_cdc_ecm_get_connect_status(&g_cdc_ecm_class);
+-        if (ret < 0) {
+-            goto find_class;
++        if (ret < 0 || !g_cdc_ecm_class.connect_status) {
++            g_cdc_ecm_class.connect_status = true;
+         }
+     }
+ 

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+sdk_repo: https://github.com/bekencorp/bk_avdk_smp.git
+sdk_ref: release/v4.0.1.11
+base_peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+patch_format: git-diff
+patch_dir: patches
+patches:
+  - 0001-usb-build-enable-cdc-ecm.patch
+  - 0002-usb-musb-urb-lifetime.patch
+  - 0003-usb-musb-4bulk-fifo.patch
+  - 0004-usb-cdc-ecm-lwip-teardown.patch
+  - 0005-usb-cdc-ecm-no-string-descriptor.patch
+  - 0006-usb-host-apple-carplay-ncm.patch
+  - 0007-h264d-zerocopy-skip-nv12-flush-dcache.patch
+  - 0008-hx8399c-panel-fps-30.patch
+  - 0009-usb-musb-ncm-rx-stability.patch
+patch_sha256:
+  0001-usb-build-enable-cdc-ecm.patch: 6c4e99ed95624bd29ebbd5546fd77a4078b5e3b9ecfcf79704bb4a6861be2571
+  0002-usb-musb-urb-lifetime.patch: 9f72bb307183d63e2b77817227f82706c74cac2933ff9a9044693509b38ace6a
+  0003-usb-musb-4bulk-fifo.patch: 0f62406a0098ea69ab70fd56c0209316456bd140b7aeebfe1fab06caac912ac3
+  0004-usb-cdc-ecm-lwip-teardown.patch: 2ac38017a974d1a235458e00a83cef31558cea0753c2cdbfe92861c61fed6ac7
+  0005-usb-cdc-ecm-no-string-descriptor.patch: 3b27ab6458dab180078b3081000184c80fae5ba414723c65c20b2517398475c5
+  0006-usb-host-apple-carplay-ncm.patch: 66f72941872c77d9aeb115c9293c54edc275fe7ff15393f626b6b434a4183c4a
+  0007-h264d-zerocopy-skip-nv12-flush-dcache.patch: b9f3b02a081bc6f45aebdf4e549d3eab5ef4696531a414c82c636f6c64c171cc
+  0008-hx8399c-panel-fps-30.patch: 5ed845be964d9172690cc2cc5f7eec17ea1ffa1669cb9a11dc148e5e1baee7c9
+  0009-usb-musb-ncm-rx-stability.patch: 7bfd03b1b77f114600624b93edae4e8554e081a278a2926351f3de27e63f5027

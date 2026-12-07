@@ -1,0 +1,56 @@
+name: bk7259_robot
+chip: BK7259
+board: bk7259_robot
+profile: robot
+sdk:
+  repository: https://github.com/bekencorp/bk_avdk_smp.git
+  ref: release/v4.0.1.11
+  tag_object_sha: be5e89d4f6b2f6f444727cad5fd0908a8dc93499
+  peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+solution:
+  repository: https://github.com/bekencorp/bk_solution_ai.git
+  ref: release/v4.0.1.11
+  tag_object_sha: 009c95182de07ae874e39e3d3c24994431bcec70
+  peeled_commit_sha: a1e865e156e8dc31dfb360219c33a6a6d908ea98
+cp_template:
+  source: solution
+  path: projects/beken_robot/cp
+verification:
+  sdk_peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+  solution_peeled_commit_sha: a1e865e156e8dc31dfb360219c33a6a6d908ea98
+  ap_cp_build: verified_locked_sha_docker
+  all_app_bin: build/bk7259/beken_robot/package/all-app.bin
+  all_app_bin_size_bytes: 5060928
+  all_app_bin_sha256: 4e009703d544cf229a7704ed13745921255d1db4f23db648684043b31dd9ba24
+  ota_binary: build/bk7259/beken_robot/package/app_pack.rbl
+  ota_binary_size_bytes: 2963312
+  ota_binary_sha256: 9abf7cec433c6c007c2cf6eb022858d647f02374ddddb3e4eb505c370767d704
+components:
+  - bk_common
+  - bk_port
+  - bk_core_event
+  - bk_storage
+  - bk_health
+  - bk_board
+  - bk_net
+  - bk_button
+  - bk_led_effect
+  - bk_audio_session
+  - bk_audio_mixer
+  - bk_video_frame_pool
+  - bk_ui_core
+  - bk_ai_agent
+  - bk_esp_compat
+# Deferred target capability: bk_ota is excluded from default component delivery
+# until a re-budgeted partition CSV, measured AP/CP image sizes, OTA package size,
+# BL2 configuration, and OVERWRITE vs XIP strategy selection are committed.
+deferred_target_components:
+  - bk_ota
+product_components:
+  - bk_motion
+  - bk_robot_face
+  - bk_battery_policy
+# Optional commercial plugin boundary stub (excluded by default; requires external
+# proprietary libagora-rtc-sdk.a + commercial license; currently unverified stub):
+optional_plugins:
+  - plugin_agora

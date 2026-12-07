@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+schema_version: 1
+sdk_peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+sdk_patches_manifest_sha256: 1c654a4836467fed69fead3fbc0eff21f18f3e777071f03b36016b33d423cc97
+toolchain_version: arm-none-eabi-gcc (Arm GNU Toolchain 14.3.Rel1 (Build arm-14.174))
+  14.3.1 20250623
+components:
+  bk_net_diag:
+    version: 0.1.0
+    soc: bk7259
+    archive: bk_net_diag-v0.1.0-bk7259-sdk584b9479.tar.gz
+    url: https://github.com/songjw0820/bk-open-framework-public/releases/download/prebuilt-v0.1.0/bk_net_diag-v0.1.0-bk7259-sdk584b9479.tar.gz
+    sha256: e1478959b4ddb7c97cc341daac01bcd1d082c331feac060a6b5af0f73adda5f6
+    requires_sdk_patches: false
+  bk_carplay:
+    version: 0.1.0
+    soc: bk7259
+    archive: bk_carplay-v0.1.0-bk7259-sdk584b9479.tar.gz
+    url: https://github.com/songjw0820/bk-open-framework-public/releases/download/prebuilt-v0.1.0/bk_carplay-v0.1.0-bk7259-sdk584b9479.tar.gz
+    sha256: af0fc8a3de97b12e0c09c28213defb3a8c01ff6914526b533e7219d5373bca09
+    requires_sdk_patches: true

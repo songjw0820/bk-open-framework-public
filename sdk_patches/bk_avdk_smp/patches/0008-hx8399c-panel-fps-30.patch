@@ -1,0 +1,13 @@
+diff --git a/ap/components/bk_peripheral/src/lcd/dsi/lcd_mipi_hx8399c_1080x1920.c b/ap/components/bk_peripheral/src/lcd/dsi/lcd_mipi_hx8399c_1080x1920.c
+index e68a2fafd..adf745a5e 100755
+--- a/ap/components/bk_peripheral/src/lcd/dsi/lcd_mipi_hx8399c_1080x1920.c
++++ b/ap/components/bk_peripheral/src/lcd/dsi/lcd_mipi_hx8399c_1080x1920.c
+@@ -79,7 +79,7 @@ const bk_display_dsi_panel_t lcd_device_hx8399c_mipi_1080x1920 = {
+     .id = 0x83990c,
+     .name = "hx8399c_mipi_1080x1920",
+     .n_lanes = DSI_ACTIVE_LANES_4,
+-    .fps = 36,   //max 48fps, (1080+20+20)*(1920+3+5+7) * 48 * 24 * 1.3 = 999 Mbps /4-lane
++    .fps = 30,   // 36->30 cuts 1080x1920 DPU PSRAM1 scanout ~17% (75->63 MB/s); max 48fps, (1080+20+20)*(1920+3+5+7) * 48 * 24 * 1.3 = 999 Mbps /4-lane
+     .timing = {
+         .h_size = PIXEL_1080,
+         .v_size = PIXEL_1920,

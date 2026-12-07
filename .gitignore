@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+build/
+build-*/
+build_host/
+.build/
+dist/
+external/
+.pytest_cache/
+.vscode/
+.worktrees/

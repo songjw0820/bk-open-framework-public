@@ -1,0 +1,6 @@
+menu "BK Open Framework USB 4G Modem ECM"
+    config BK_OF_MODEM_ECM_ENABLE
+        bool "Enable BK Open Framework USB 4G CDC-ECM and vendor AT manager"
+        default n
+        depends on BK_OF_CORE_EVENT_ENABLE && BK_OF_NET_ENABLE
+endmenu

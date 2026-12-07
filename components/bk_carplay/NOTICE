@@ -1,0 +1,23 @@
+bk_carplay Third-Party & License Notice
+=======================================
+
+This component adapts wired CarPlay protocol, USB NCM/NTB16 framing,
+bounded H.264 queue, and touch/display geometry logic from:
+- CarPlay-Tab5 (https://github.com/songjw0820/CarPlay-Tab5)
+- Carplay-S3   (https://github.com/xmz28/Carplay-S3)
+
+Upstream protocol code is licensed under GPL-3.0-or-later. Accordingly,
+components/bk_carplay is licensed under GPL-3.0-or-later and kept
+self-contained from Apache-2.0 core framework components.
+
+Authentication Notice:
+The software P-256 MFi authentication backend ships a built-in MFi
+certificate and private key in
+components/bk_carplay/src/bk_carplay_auth_sw_data.h
+(k_mfi_identity_pk8, k_mfi_certificate_p7b, and k_mfi_certificate_der).
+bk_carplay_auth_sw.c loads k_mfi_identity_pk8 and returns
+k_mfi_certificate_p7b through bk_carplay_auth_sw_get() when
+CONFIG_USBH_APPLE_CARPLAY is enabled. Integrators can supply their own
+provider through the bk_cp_auth_provider_t interface
+(bk_carplay_set_auth_provider(), bk_carplay_lockdown_set_iap2_cfg(), and
+bk_cp_airplay_set_auth_provider()).

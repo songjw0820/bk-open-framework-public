@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Public C ABI symbols exported by libbk_net_diag.a (must match include/bk_net_diag.h).
+bk_net_diag_find_header_end
+bk_net_diag_parse_http_status
+bk_net_diag_calc_kbps
+bk_net_diag_http_check
+bk_net_diag_http_dl_bench
+bk_net_diag_cli_init

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+name: bk7259_qfn128b_evb_v1
+board: bk7259_qfn128b_evb_v1
+chip: BK7259
+ownership: framework
+build_mode: self_contained
+sdk_ref: release/v4.0.1.11
+sdk_peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+
+usb_host: true
+usb_device: false
+usb_vbus_control_gpio: 32
+usb_vbus_active_level: 1
+usb_connector: USB-A_FEMALE
+supports_uvc: false
+
+cp_templates:
+  minimal:
+    source: sdk
+    repository: https://github.com/bekencorp/bk_avdk_smp.git
+    path: projects/app/cp
+    gpio_cfg_header: boards/bk7259_qfn128b_evb_v1/cp/usr_gpio_cfg.h
+
+memory_and_cache:
+  l2_cache_line_bytes: 32
+  psram_total_mb: 32
+  flash_total_mb: 8

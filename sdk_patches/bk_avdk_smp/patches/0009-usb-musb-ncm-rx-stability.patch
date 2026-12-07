@@ -1,0 +1,742 @@
+diff --git a/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c b/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c
+index 1d01591..532e7d4 100644
+--- a/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c
++++ b/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c
+@@ -397,6 +397,7 @@ find_class:
+     }
+ 
+     g_cdc_ncm_rx_length = 0;
++    uint32_t prev_ntb_len = 0U;
+     while (1) {
+         if (!g_cdc_ncm_class.connect_status ||
+             g_cdc_ncm_class.hport == NULL ||
+@@ -412,7 +413,9 @@ find_class:
+             g_cdc_ncm_rx_length = 0;
+             continue;
+         }
+-        uint32_t req_len = (remain > 16384U) ? 16384U : remain;
++        /* Allow a full Apple 16536B NTB to complete in a single Bulk IN URB
++         * (terminated by its 152B short packet) instead of splitting at 16384B. */
++        uint32_t req_len = (remain > 24576U) ? 24576U : remain;
+         uint32_t rx_off = g_cdc_ncm_rx_length;
+ #if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
+         if (g_cdc_ncm_rx_buffer != g_cdc_ncm_rx_fallback) {
+@@ -427,6 +430,7 @@ find_class:
+         usbh_bulk_urb_fill(&g_cdc_ncm_class.bulkin_urb, g_cdc_ncm_class.hport, g_cdc_ncm_class.bulkin, &g_cdc_ncm_rx_buffer[rx_off], req_len, USB_OSAL_WAITING_FOREVER, NULL, NULL);
+         ret = usbh_submit_urb(&g_cdc_ncm_class.bulkin_urb);
+         if (ret < 0) {
++            USB_LOG_WRN("CDC NCM RX err=%d rx_len=%u\r\n", ret, (unsigned int)g_cdc_ncm_rx_length);
+             g_cdc_ncm_rx_length = 0;
+             if (ret == -USB_ERR_NOTCONN || ret == -USB_ERR_SHUTDOWN || ret == -ENODEV ||
+                 usbh_find_class_instance(DEV_FORMAT) == NULL ||
+@@ -465,11 +469,15 @@ find_class:
+                 (nth16->wHeaderLength != 12) ||
+                 (nth16->wBlockLength < sizeof(struct cdc_ncm_nth16)) ||
+                 (nth16->wBlockLength > g_cdc_ncm_rx_capacity)) {
+-                USB_LOG_ERR("invalid rx nth16 sig=0x%08x hlen=%u blen=%u rx=%u\r\n",
++                USB_LOG_ERR("invalid rx nth16 sig=0x%08x hlen=%u blen=%u rx=%u got=%u rem=%u off=%u prev=%u\r\n",
+                             (unsigned int)nth16->dwSignature,
+                             (unsigned int)nth16->wHeaderLength,
+                             (unsigned int)nth16->wBlockLength,
+-                            (unsigned int)g_cdc_ncm_rx_length);
++                            (unsigned int)g_cdc_ncm_rx_length,
++                            (unsigned int)got,
++                            (unsigned int)g_cdc_ncm_class.bulkin_urb.transfer_buffer_length,
++                            (unsigned int)rx_off,
++                            (unsigned int)prev_ntb_len);
+                 g_cdc_ncm_rx_length = 0;
+                 break;
+             }
+@@ -526,6 +534,7 @@ find_class:
+             }
+ 
+ consume_ntb:
++            prev_ntb_len = ntb_len;
+             if (g_cdc_ncm_rx_length > ntb_len) {
+                 uint32_t trailing = g_cdc_ncm_rx_length - ntb_len;
+                 memmove(g_cdc_ncm_rx_buffer, &g_cdc_ncm_rx_buffer[ntb_len], trailing);
+diff --git a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c
+index ff21feb..db31bf4 100644
+--- a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c
++++ b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_hc_beken_musb.c
+@@ -15,6 +15,9 @@
+ #include <driver/gpio.h>
+ #include "sys_sw_regs.h"
+ #include "usb_errno.h"
++#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
++#include "cache.h"
++#endif
+ #if CONFIG_USB_RISCV_BRIDGE && CONFIG_IPI
+ #include "ipi_driver.h"
+ #endif
+@@ -237,6 +240,18 @@ typedef struct {
+ #define MUSB_IND_RXTYPE_OFFSET     0x1C
+ #define MUSB_IND_RXINTERVAL_OFFSET 0x1D
+ 
++/* Flat per-endpoint registers (0x100 + ep * 0x10). Unlike the indexed window
++ * at 0x10..0x1F, these never touch the shared MUSB_INDEX (0x0E) register, so
++ * AP submit/recovery paths cannot clobber RISC-V's active endpoint mid-ISR. */
++#define MUSB_EP_BASE(ep)      (USB_BASE + 0x100U + ((uint32_t)(ep) * 0x10U))
++#define MUSB_EP_TXCSRL(ep)    (MUSB_EP_BASE(ep) + 0x02U)
++#define MUSB_EP_TXCSRH(ep)    (MUSB_EP_BASE(ep) + 0x03U)
++#define MUSB_EP_RXCSRL(ep)    (MUSB_EP_BASE(ep) + 0x06U)
++#define MUSB_EP_RXCSRH(ep)    (MUSB_EP_BASE(ep) + 0x07U)
++#define MUSB_EP_RXCOUNT(ep)   (MUSB_EP_BASE(ep) + 0x08U)
++#define MUSB_EP_TXTYPE(ep)    (MUSB_EP_BASE(ep) + 0x0AU)
++#define MUSB_EP_RXTYPE(ep)    (MUSB_EP_BASE(ep) + 0x0CU)
++
+ #define MUSB_FIFO_OFFSET 0x20
+ 
+ #define MUSB_DEVCTL_OFFSET 0x60
+@@ -638,23 +653,76 @@ static void usb_hc_riscv_ipi_cb(ipi_core_id_t core_id, uint32_t value,
+ }
+ #endif
+ 
+-/* Length at the last full-MPS continue. A later event with the same
+- * actual_length is the zero-length packet that ends an ECM frame. */
+-static struct musb_pipe *s_zlp_pipe;
+-static uint32_t s_zlp_len;
+-static uint8_t s_zlp_ticks;
++/* Per-pipe ZLP tracking and submitted IN length (up to 8 hardware pipes).
++ * CarPlay runs usbmux (EP 0x85) and CDC-NCM (EP 0x88) concurrently, so a
++ * single global ZLP slot would let one pipe clobber the other. The RISC-V
++ * firmware shrinks transfer_buffer_length as it copies each packet, so
++ * remaining room must be checked against s_rx_submit_len[idx]. */
++static uint8_t s_zlp_active[8];
++static uint32_t s_zlp_len[8];
++static uint8_t s_zlp_ticks[8];
++static uint32_t s_rx_submit_len[8];
+ #define USB_ZLP_WAIT_TICKS 5U
+ 
++static inline bool usb_hc_rx_has_room(const struct musb_pipe *pipe, const struct usbh_urb *shadow)
++{
++    if (!pipe || !shadow) {
++        return false;
++    }
++    if (pipe->ep_local_index < 8U) {
++        uint32_t submitted = s_rx_submit_len[pipe->ep_local_index];
++        if (submitted > 0U) {
++            return shadow->actual_length < submitted;
++        }
++    }
++    return shadow->actual_length < shadow->transfer_buffer_length;
++}
++
++/* Shared CSR-checked recovery for Bulk IN under usb_enter_critical(). Uses
++ * flat per-EP registers so AP never mutates MUSB_INDEX. Never blind-writes
++ * REQPKT when STALLED, ERROR, or RXRDY is set: STALL/ERROR fail-complete like
++ * USBH_IRQHandler, an unread 0-byte RXRDY completes as ZLP, a non-zero RXRDY
++ * is left untouched for drain/RISC-V, and NAKTO/idle re-arms REQPKT. */
++static void musb_host_rx_csr_recover_locked(struct musb_pipe *pipe,
++                                            struct usbh_urb *shadow,
++                                            struct musb_wake *wake_out)
++{
++    uint8_t ep = pipe->ep_local_index;
++    uint8_t csr = HWREGB(MUSB_EP_RXCSRL(ep));
++
++    if (csr & USB_RXCSRL1_STALLED) {
++        HWREGB(MUSB_EP_RXCSRL(ep)) &= ~USB_RXCSRL1_STALLED;
++        shadow->errorcode = -EPERM;
++        *wake_out = musb_pipe_detach(pipe);
++        return;
++    }
++    if (csr & USB_RXCSRL1_ERROR) {
++        HWREGB(MUSB_EP_RXCSRL(ep)) &= ~USB_RXCSRL1_ERROR;
++        shadow->errorcode = -EIO;
++        *wake_out = musb_pipe_detach(pipe);
++        return;
++    }
++    if (csr & USB_RXCSRL1_RXRDY) {
++        uint16_t cnt = HWREGH(MUSB_EP_RXCOUNT(ep)) & USB_RXCOUNT1_COUNT_M;
++        if (cnt == 0U) {
++            HWREGB(MUSB_EP_RXCSRL(ep)) &= ~USB_RXCSRL1_RXRDY;
++            shadow->errorcode = 0;
++            *wake_out = musb_pipe_detach(pipe);
++        }
++        return;
++    }
++    HWREGB(MUSB_EP_RXCSRL(ep)) = USB_RXCSRL1_REQPKT;
++}
++
+ static void usb_hc_riscv_complete_pipe(uint32_t event, uint32_t event_data)
+ {
+     struct musb_pipe *pipe = NULL;
+     struct usbh_urb *urb = NULL;
+-
+-    uint8_t old_ep_idx;
+     uint8_t tran_type = 0;
+-    old_ep_idx = musb_get_active_ep();
+-    musb_set_active_ep(event_data);
+-    tran_type = (HWREGB(USB_BASE + MUSB_IND_TXTYPE_OFFSET) & (0x30));
++
++    if (event_data < CONFIG_USBHOST_PIPE_NUM) {
++        tran_type = (HWREGB(MUSB_EP_TXTYPE(event_data)) & 0x30U);
++    }
+ 
+     if (event == RISCV_USB_PROBE_EVT_EP0_DONE) {
+         pipe = (struct musb_pipe *)&g_musb_hcd.pipe_pool[0][0];
+@@ -675,7 +743,7 @@ static void usb_hc_riscv_complete_pipe(uint32_t event, uint32_t event_data)
+                     if(urb->transfer_buffer) {
+                         musb_write_packet(event_data, urb->transfer_buffer, pipe->ep_mps);
+                     }
+-                    HWREGB(USB_BASE + MUSB_IND_TXCSRL_OFFSET) |= USB_TXCSRL1_TXRDY;
++                    HWREGB(MUSB_EP_TXCSRL(event_data)) |= USB_TXCSRL1_TXRDY;
+                 }
+             }
+         }
+@@ -697,20 +765,37 @@ static void usb_hc_riscv_complete_pipe(uint32_t event, uint32_t event_data)
+              * one MPS, so its first packet fills it and does not continue.
+              * Waking the waiter and rebinding the same URB is not an option:
+              * the next submit then returns -EBUSY. */
+-            if (shadow && shadow->num_of_iso_packets <= 1 &&
+-                s_zlp_pipe == pipe && got == s_zlp_len) {
+-                s_zlp_pipe = NULL;
++            if (shadow && shadow->errorcode < 0 && shadow->errorcode != -EBUSY) {
++                wake = musb_pipe_detach(pipe);
++            } else if (shadow && shadow->num_of_iso_packets <= 1 &&
++                       event_data < 8U && s_zlp_active[event_data] &&
++                       got == s_zlp_len[event_data] &&
++                       shadow->errorcode == 0) {
++                /* Confirmed 0-byte ZLP completion after a full-MPS chunk. */
+                 wake = musb_pipe_detach(pipe);
++            } else if (shadow && shadow->num_of_iso_packets <= 1 &&
++                       shadow->errorcode == -EBUSY &&
++                       pipe->ep_type == USB_ENDPOINT_TYPE_BULK &&
++                       (got == 0U ||
++                        (event_data < 8U && s_zlp_active[event_data] &&
++                         got == s_zlp_len[event_data]))) {
++                /* RISC-V reported -EBUSY with no new bytes (NAKTO before first
++                 * packet or mid-transfer while waiting for next chunk/ZLP).
++                 * Verify RXCSRL before re-arming REQPKT; preserve s_zlp_ticks
++                 * so an exact-MPS frame without ZLP still times out cleanly. */
++                musb_host_rx_csr_recover_locked(pipe, shadow, &wake);
+             } else if (shadow && shadow->num_of_iso_packets <= 1 && pipe->ep_mps &&
+                        got && (got % pipe->ep_mps) == 0 &&
+-                       got < shadow->transfer_buffer_length) {
+-                s_zlp_pipe = pipe;
+-                s_zlp_len = got;
+-                s_zlp_ticks = USB_ZLP_WAIT_TICKS;
+-                HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET) |= USB_RXCSRL1_REQPKT;
++                       usb_hc_rx_has_room(pipe, shadow)) {
++                if (event_data < 8U) {
++                    s_zlp_active[event_data] = 1U;
++                    s_zlp_len[event_data] = got;
++                    s_zlp_ticks[event_data] = USB_ZLP_WAIT_TICKS;
++                }
++                HWREGB(MUSB_EP_RXCSRL(event_data)) |= USB_RXCSRL1_REQPKT;
+             } else if (pipe != NULL) {
+-                if (s_zlp_pipe == pipe) {
+-                    s_zlp_pipe = NULL;
++                if (shadow && got > 0U && shadow->errorcode == -EBUSY) {
++                    shadow->errorcode = 0;
+                 }
+                 wake = musb_pipe_detach(pipe);
+             }
+@@ -718,9 +803,6 @@ static void usb_hc_riscv_complete_pipe(uint32_t event, uint32_t event_data)
+             musb_wake_signal(wake);
+         }
+     }
+-
+-    musb_set_active_ep(old_ep_idx);
+-
+ }
+ 
+ static bool usb_hc_riscv_enabled(void)
+@@ -900,40 +982,50 @@ static uint8_t s_riscv_wd_inited = 0;
+  * Five quiet ticks completes the URB with the bytes already received. */
+ static void usb_hc_zlp_tick(void)
+ {
+-    struct musb_pipe *pipe;
+-    struct musb_wake wake = { 0 };
+-    uint32_t flags;
+-    uint32_t kept;
++    uint32_t lim = CONFIG_USBHOST_PIPE_NUM;
+ 
+-    flags = usb_enter_critical();
+-    pipe = s_zlp_pipe;
+-    if (pipe == NULL) {
+-        usb_exit_critical(flags);
+-        return;
+-    }
+-    if (s_zlp_ticks > 0) {
+-        s_zlp_ticks--;
++    if (lim > 8U) {
++        lim = 8U;
+     }
+-    if (s_zlp_ticks > 0) {
+-        usb_exit_critical(flags);
+-        return;
+-    }
+-    if (pipe->urb == NULL) {
+-        s_zlp_pipe = NULL;
+-        usb_exit_critical(flags);
+-        return;
+-    }
+-    if (pipe->urb->actual_length != s_zlp_len) {
+-        s_zlp_ticks = USB_ZLP_WAIT_TICKS;
++    for (uint32_t i = 1U; i < lim; i++) {
++        struct musb_pipe *pipe = &g_musb_hcd.pipe_pool[i][1];
++        struct musb_wake wake = { 0 };
++        uint32_t flags;
++        uint32_t kept = 0U;
++
++        flags = usb_enter_critical();
++        if (!s_zlp_active[i]) {
++            usb_exit_critical(flags);
++            continue;
++        }
++        if (s_zlp_ticks[i] > 0U) {
++            s_zlp_ticks[i]--;
++        }
++        if (s_zlp_ticks[i] > 0U) {
++            usb_exit_critical(flags);
++            continue;
++        }
++        if (pipe->urb == NULL) {
++            s_zlp_active[i] = 0U;
++            usb_exit_critical(flags);
++            continue;
++        }
++        if (pipe->urb->actual_length != s_zlp_len[i]) {
++            s_zlp_len[i] = pipe->urb->actual_length;
++            s_zlp_ticks[i] = USB_ZLP_WAIT_TICKS;
++            usb_exit_critical(flags);
++            continue;
++        }
++        s_zlp_active[i] = 0U;
++        kept = s_zlp_len[i];
++        if (pipe->urb->errorcode == -EBUSY) {
++            pipe->urb->errorcode = 0;
++        }
++        wake = musb_pipe_detach(pipe);
+         usb_exit_critical(flags);
+-        return;
++        USB_LOG_INFO("rx zlp timeout ep_idx=%u, keep %u bytes\r\n", (unsigned)i, kept);
++        musb_wake_signal(wake);
+     }
+-    s_zlp_pipe = NULL;
+-    kept = s_zlp_len;
+-    wake = musb_pipe_detach(pipe);
+-    usb_exit_critical(flags);
+-    USB_LOG_INFO("rx zlp timeout, keep %u bytes\r\n", kept);
+-    musb_wake_signal(wake);
+ }
+ 
+ /* RXRDY stuck means the packet is in the FIFO and the RISC-V never posted the
+@@ -943,9 +1035,10 @@ static void musb_read_packet(uint8_t ep_idx, uint8_t *buffer, uint16_t len);
+ void musb_bulk_pipe_init(struct musb_pipe *pipe, uint8_t *buffer, uint32_t buflen);
+ static uint8_t s_in_idle_ticks[8];
+ static uint8_t s_rxrdy_ticks[8];
+-/* Submitted IN length. The RISC-V side shrinks transfer_buffer_length, so the
+- * original is the only way to tell 512/1002 from a buffer that was not moved. */
+-static uint32_t s_rx_submit_len[8];
++static uint32_t s_rxrdy_last_seq[8];
++static uint32_t s_rxrdy_last_len[8];
++static uint32_t s_in_idle_last_seq[8];
++static uint32_t s_in_idle_last_len[8];
+ /* Short OUT whose CSR went idle with actual_length still 0. First idle window
+  * re-arms TXRDY; a second one means the completion was lost. */
+ static uint8_t s_tx_idle[8];
+@@ -959,7 +1052,7 @@ static void usb_hc_drain_rxrdy(struct musb_pipe *pipe)
+     uint32_t count;
+     uint32_t size;
+     uint32_t room;
+-    uint8_t old;
++    uint8_t ep;
+     uint8_t *dst;
+     int advanced;
+ 
+@@ -969,15 +1062,16 @@ static void usb_hc_drain_rxrdy(struct musb_pipe *pipe)
+         usb_exit_critical(flags);
+         return;
+     }
+-    /* The RISC-V side advances transfer_buffer and shrinks the length as it
+-     * copies packets, and keeps actual_length as the running total.
+-     * 1024/490 has actual past the remaining length. 512/1002 is the same
+-     * state one packet earlier: 512 + 1002 is the submitted 1514, so the
+-     * pointer has already moved. The old check left room at 490 and refused
+-     * the 512-byte packet sitting in the FIFO. */
+-    advanced = urb->actual_length > urb->transfer_buffer_length;
+-    if (!advanced && pipe->ep_local_index < 8) {
+-        uint32_t submitted = s_rx_submit_len[pipe->ep_local_index];
++    ep = pipe->ep_local_index;
++    /* The RISC-V side always advances transfer_buffer and shrinks
++     * transfer_buffer_length as it copies packets, and keeps actual_length as
++     * the running total. When actual_length == 0 (first packet), transfer_buffer
++     * is already at offset 0 and transfer_buffer_length == submitted, so we MUST
++     * also treat it as advancing; leaving transfer_buffer un-advanced makes
++     * RISC-V overwrite packet 1 with packet 2 (got + rem == submitted + 512). */
++    advanced = (urb->actual_length == 0U) || (urb->actual_length > urb->transfer_buffer_length);
++    if (!advanced && ep < 8) {
++        uint32_t submitted = s_rx_submit_len[ep];
+ 
+         if (submitted > urb->transfer_buffer_length &&
+             urb->actual_length + urb->transfer_buffer_length == submitted) {
+@@ -991,22 +1085,14 @@ static void usb_hc_drain_rxrdy(struct musb_pipe *pipe)
+         room = urb->transfer_buffer_length - urb->actual_length;
+         dst = urb->transfer_buffer + urb->actual_length;
+     }
+-    old = musb_get_active_ep();
+-    musb_set_active_ep(pipe->ep_local_index);
+     {
+-        uint8_t csr = HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET);
++        uint8_t csr = HWREGB(MUSB_EP_RXCSRL(ep));
+ 
+         if ((csr & USB_RXCSRL1_RXRDY) == 0) {
+-            musb_set_active_ep(old);
+             usb_exit_critical(flags);
+             return;
+         }
+-        count = HWREGH(USB_BASE + MUSB_IND_RXCOUNT_OFFSET) & USB_RXCOUNT1_COUNT_M;
+-        /* RXCOUNT is one packet. Zero or past MPS means it was not latched.
+-         * The blob has already accounted for a short tail (1024 received,
+-         * 490 still named in the buffer, CSR full+ready). That tail is
+-         * `room` bytes, not another 512, and leaving it unread stops the
+-         * modem. A full buffer with the same CSR is one MPS. */
++        count = HWREGH(MUSB_EP_RXCOUNT(ep)) & USB_RXCOUNT1_COUNT_M;
+         if (count == 0 || (pipe->ep_mps && count > pipe->ep_mps)) {
+             if (room > 0 && pipe->ep_mps && room < pipe->ep_mps) {
+                 count = room;
+@@ -1014,20 +1100,24 @@ static void usb_hc_drain_rxrdy(struct musb_pipe *pipe)
+                        room >= pipe->ep_mps) {
+                 count = pipe->ep_mps;
+             } else {
+-                musb_set_active_ep(old);
+                 usb_exit_critical(flags);
+                 return;
+             }
+         }
+     }
+     if (count == 0 || room < count) {
+-        musb_set_active_ep(old);
+         usb_exit_critical(flags);
+         return;
+     }
+     size = count;
+     if (size > 0) {
+-        musb_read_packet(pipe->ep_local_index, dst, (uint16_t)size);
++        musb_read_packet(ep, dst, (uint16_t)size);
++#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
++        /* AP CPU wrote directly into the URB buffer (which may be cacheable
++         * PSRAM). Clean to RAM so consumer-side invalidate in class drivers
++         * (e.g. usbh_cdc_ncm) cannot discard these drained bytes. */
++        bk_dcache_clean_for_producer(dst, size);
++#endif
+         urb->actual_length += size;
+         if (advanced) {
+             urb->transfer_buffer += size;
+@@ -1035,31 +1125,32 @@ static void usb_hc_drain_rxrdy(struct musb_pipe *pipe)
+         }
+     }
+     urb->errorcode = 0;
+-    HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET) &= ~USB_RXCSRL1_RXRDY;
++    HWREGB(MUSB_EP_RXCSRL(ep)) &= ~USB_RXCSRL1_RXRDY;
+ 
+     if (size == 0 || size < pipe->ep_mps ||
+         (!advanced && urb->actual_length >= urb->transfer_buffer_length) ||
+         (advanced && urb->transfer_buffer_length == 0)) {
+-        if (s_zlp_pipe == pipe) {
+-            s_zlp_pipe = NULL;
++        if (ep < 8U) {
++            s_zlp_active[ep] = 0U;
+         }
+         wake = musb_pipe_detach(pipe);
+-        musb_set_active_ep(old);
+         usb_exit_critical(flags);
+         musb_wake_signal(wake);
+         return;
+     }
+-    s_zlp_pipe = pipe;
+-    s_zlp_len = urb->actual_length;
+-    s_zlp_ticks = USB_ZLP_WAIT_TICKS;
+-    HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET) |= USB_RXCSRL1_REQPKT;
+-    musb_set_active_ep(old);
++    if (ep < 8U) {
++        s_zlp_active[ep] = 1U;
++        s_zlp_len[ep] = urb->actual_length;
++        s_zlp_ticks[ep] = USB_ZLP_WAIT_TICKS;
++    }
++    HWREGB(MUSB_EP_RXCSRL(ep)) |= USB_RXCSRL1_REQPKT;
+     usb_exit_critical(flags);
+ }
+ 
+ static void usb_hc_in_token_tick(void)
+ {
+     uint32_t lim = CONFIG_USBHOST_PIPE_NUM;
++    uint32_t cur_seq = get_riscv_usb_probe()->irq_seq;
+     uint32_t i;
+ 
+     if (lim > (uint32_t)RISCV_USB_PROBE_PIPE_NUM) {
+@@ -1067,18 +1158,31 @@ static void usb_hc_in_token_tick(void)
+     }
+     for (i = 1; i < lim; i++) {
+         struct musb_pipe *pipe = &g_musb_hcd.pipe_pool[i][1];
++        struct usbh_urb *urb = pipe->urb;
++        uint32_t cur_len;
++        uint8_t ep;
+         uint8_t csr;
+-        uint8_t old;
+ 
+-        if (i >= 8 || pipe->urb == NULL || (pipe->ep_addr & 0x80) == 0) {
++        if (i >= 8 || urb == NULL || (pipe->ep_addr & 0x80) == 0) {
++            s_rxrdy_ticks[i] = 0;
++            s_in_idle_ticks[i] = 0;
+             continue;
+         }
+-        old = musb_get_active_ep();
+-        musb_set_active_ep(pipe->ep_local_index);
+-        csr = HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET);
+-        musb_set_active_ep(old);
++        ep = pipe->ep_local_index;
++        cur_len = urb->actual_length;
++        /* Flat per-EP read: never touches MUSB_INDEX while RISC-V ISR runs. */
++        csr = HWREGB(MUSB_EP_RXCSRL(ep));
+         if (csr & USB_RXCSRL1_RXRDY) {
+             s_in_idle_ticks[i] = 0;
++            /* Only count as stuck RXRDY when BOTH irq_seq and actual_length are
++             * frozen; during active streaming RXRDY is legitimately 1 on many
++             * consecutive 10ms ticks while RISC-V drains packets continuously. */
++            if (cur_seq != s_rxrdy_last_seq[i] || cur_len != s_rxrdy_last_len[i]) {
++                s_rxrdy_last_seq[i] = cur_seq;
++                s_rxrdy_last_len[i] = cur_len;
++                s_rxrdy_ticks[i] = 0;
++                continue;
++            }
+             if (s_rxrdy_ticks[i] < 3) {
+                 s_rxrdy_ticks[i]++;
+                 continue;
+@@ -1088,19 +1192,30 @@ static void usb_hc_in_token_tick(void)
+             continue;
+         }
+         s_rxrdy_ticks[i] = 0;
+-        /* ERROR/STALL leaves REQPKT clear and the RISC-V never completes the
+-         * URB. NAK timeout does the same. Ignore either and the IN sits until
+-         * the download stops. Clear by writing REQPKT alone, matching the
+-         * host IRQ path. A finished short packet is woken below instead. */
++        /* Recover NAKTO/ERROR/STALL via the shared CSR helper: NAKTO re-arms
++         * REQPKT, while STALL/ERROR fail-complete like USBH_IRQHandler instead
++         * of retrying a halted pipe forever. */
+         if ((csr & (USB_RXCSRL1_ERROR | USB_RXCSRL1_NAKTO | USB_RXCSRL1_STALLED)) != 0 &&
+             (csr & USB_RXCSRL1_RXRDY) == 0) {
++            struct musb_wake wake = { 0 };
++            uint32_t flags;
++
++            s_in_idle_ticks[i] = 0;
++            flags = usb_enter_critical();
++            if (pipe->urb != NULL) {
++                musb_host_rx_csr_recover_locked(pipe, pipe->urb, &wake);
++            }
++            usb_exit_critical(flags);
++            musb_wake_signal(wake);
++            continue;
++        }
++        if ((csr & USB_RXCSRL1_REQPKT) != 0 || s_zlp_active[i]) {
+             s_in_idle_ticks[i] = 0;
+-            HWREGB_SET_ACTIVE_EP(pipe->ep_local_index,
+-                                 (USB_BASE + MUSB_IND_RXCSRL_OFFSET),
+-                                 USB_RXCSRL1_REQPKT);
+             continue;
+         }
+-        if ((csr & USB_RXCSRL1_REQPKT) != 0 || s_zlp_pipe == pipe) {
++        if (cur_seq != s_in_idle_last_seq[i] || cur_len != s_in_idle_last_len[i]) {
++            s_in_idle_last_seq[i] = cur_seq;
++            s_in_idle_last_len[i] = cur_len;
+             s_in_idle_ticks[i] = 0;
+             continue;
+         }
+@@ -1112,17 +1227,18 @@ static void usb_hc_in_token_tick(void)
+         /* Hardware is idle. Length 0 means the token never went out. A
+          * non-multiple of MPS is a finished frame whose completion was lost.
+          * A multiple still needs the next packet. */
++        if (pipe->urb == NULL) {
++            continue;
++        }
+         if (pipe->urb->actual_length == 0 ||
+             (pipe->ep_mps && (pipe->urb->actual_length % pipe->ep_mps) == 0 &&
+-             pipe->urb->actual_length < pipe->urb->transfer_buffer_length)) {
++             usb_hc_rx_has_room(pipe, pipe->urb))) {
+             if (pipe->urb->actual_length != 0) {
+-                s_zlp_pipe = pipe;
+-                s_zlp_len = pipe->urb->actual_length;
+-                s_zlp_ticks = USB_ZLP_WAIT_TICKS;
++                s_zlp_active[i] = 1U;
++                s_zlp_len[i] = pipe->urb->actual_length;
++                s_zlp_ticks[i] = USB_ZLP_WAIT_TICKS;
+             }
+-            HWREGB_SET_ACTIVE_EP(pipe->ep_local_index,
+-                                 (USB_BASE + MUSB_IND_RXCSRL_OFFSET),
+-                                 USB_RXCSRL1_REQPKT);
++            HWREGB(MUSB_EP_RXCSRL(ep)) = USB_RXCSRL1_REQPKT;
+             continue;
+         }
+         {
+@@ -1131,20 +1247,15 @@ static void usb_hc_in_token_tick(void)
+             uint8_t csr2;
+ 
+             flags = usb_enter_critical();
+-            musb_set_active_ep(pipe->ep_local_index);
+-            csr2 = HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET);
++            csr2 = HWREGB(MUSB_EP_RXCSRL(ep));
+             if (pipe->urb == NULL ||
+                 (csr2 & (USB_RXCSRL1_RXRDY | USB_RXCSRL1_REQPKT)) != 0) {
+-                musb_set_active_ep(old);
+                 usb_exit_critical(flags);
+                 continue;
+             }
+             pipe->urb->errorcode = 0;
+-            if (s_zlp_pipe == pipe) {
+-                s_zlp_pipe = NULL;
+-            }
++            s_zlp_active[i] = 0U;
+             wake = musb_pipe_detach(pipe);
+-            musb_set_active_ep(old);
+             usb_exit_critical(flags);
+             musb_wake_signal(wake);
+         }
+@@ -1167,7 +1278,6 @@ static void usb_hc_out_idle_recover(void)
+     for (i = 1; i < lim; i++) {
+         struct musb_pipe *tx = &g_musb_hcd.pipe_pool[i][0];
+         struct usbh_urb *urb = tx->urb;
+-        uint8_t old;
+         uint8_t csr;
+         uint32_t flags;
+         struct musb_wake wake;
+@@ -1182,10 +1292,7 @@ static void usb_hc_out_idle_recover(void)
+             s_tx_rearm[i] = 0;
+             continue;
+         }
+-        old = musb_get_active_ep();
+-        musb_set_active_ep(tx->ep_local_index);
+-        csr = HWREGB(USB_BASE + MUSB_IND_TXCSRL_OFFSET);
+-        musb_set_active_ep(old);
++        csr = HWREGB(MUSB_EP_TXCSRL(tx->ep_local_index));
+         if (csr & (USB_TXCSRL1_TXRDY | USB_TXCSRL1_ERROR | USB_TXCSRL1_NAKTO |
+                    USB_TXCSRL1_STALLED | USB_TXCSRL1_FIFONE)) {
+             s_tx_idle[i] = 0;
+@@ -1226,8 +1333,10 @@ static void usb_hc_riscv_watchdog_cb(void *arg)
+ 
+     if (!usb_hc_riscv_enabled()) {
+         s_riscv_wd_last_seq = 0;
+-        s_zlp_pipe = NULL;
+         for (uint32_t z = 0; z < 8; z++) {
++            s_zlp_active[z] = 0;
++            s_zlp_len[z] = 0;
++            s_zlp_ticks[z] = 0;
+             s_in_idle_ticks[z] = 0;
+             s_rxrdy_ticks[z] = 0;
+             s_tx_idle[z] = 0;
+@@ -1275,7 +1384,11 @@ static void usb_hc_riscv_watchdog_start(void)
+ 
+ void usb_hc_riscv_zlp_cancel(void)
+ {
+-    s_zlp_pipe = NULL;
++    for (uint32_t z = 0U; z < 8U; z++) {
++        s_zlp_active[z] = 0U;
++        s_zlp_len[z] = 0U;
++        s_zlp_ticks[z] = 0U;
++    }
+ }
+ #else
+ void usb_hc_riscv_poll_events(void)
+@@ -1424,7 +1537,7 @@ void musb_control_pipe_init(struct musb_pipe *pipe, struct usb_setup_packet *set
+ {
+     USB_LOG_VBS("[+]%s\r\n", __func__);
+     HWREGB(USB_TXADDR_BASE(0)) = pipe->dev_addr;
+-    HWREGB_SET_ACTIVE_EP(0, (USB_BASE + MUSB_IND_TXTYPE_OFFSET), pipe->speed);
++    HWREGB(MUSB_EP_TXTYPE(0)) = pipe->speed;
+ 
+     if(!pipe->hport->parent->is_roothub) {
+         HWREGB(USB_TXHUBADDR_BASE(0)) = pipe->hport->parent->hub_addr;
+@@ -1435,7 +1548,7 @@ void musb_control_pipe_init(struct musb_pipe *pipe, struct usb_setup_packet *set
+     }
+ 
+     musb_write_packet(0, (uint8_t *)setup, 8);
+-    HWREGB_SET_ACTIVE_EP(0, (USB_BASE + MUSB_IND_TXCSRL_OFFSET), USB_CSRL0_TXRDY | USB_CSRL0_SETUP);
++    HWREGB(MUSB_EP_TXCSRL(0)) = USB_CSRL0_TXRDY | USB_CSRL0_SETUP;
+ 
+     USB_LOG_VBS("[-]%s\r\n", __func__);
+ 
+@@ -1443,42 +1556,40 @@ void musb_control_pipe_init(struct musb_pipe *pipe, struct usb_setup_packet *set
+ 
+ void musb_bulk_pipe_init(struct musb_pipe *pipe, uint8_t *buffer, uint32_t buflen)
+ {
++    uint8_t ep = pipe->ep_local_index;
++
++    /* Use flat per-EP registers so AP Bulk submit never mutates MUSB_INDEX
++     * while the RISC-V core is servicing another endpoint's USB HS ISR. */
+     if (pipe->ep_addr & 0x80) {
+-        HWREGB_CLEAR_ACTIVE_EP(pipe->ep_local_index, (USB_BASE + MUSB_IND_TXCSRH_OFFSET), USB_TXCSRH1_MODE);
+-        HWREGB_OR_ACTIVE_EP(pipe->ep_local_index, (USB_BASE + MUSB_IND_RXCSRL_OFFSET), USB_RXCSRL1_REQPKT);
++        HWREGB(MUSB_EP_TXCSRH(ep)) &= ~USB_TXCSRH1_MODE;
++        HWREGB(MUSB_EP_RXCSRL(ep)) |= USB_RXCSRL1_REQPKT;
+     } else {
+         if (buflen > pipe->ep_mps) {
+             buflen = pipe->ep_mps;
+         }
+-        musb_write_packet(pipe->ep_local_index, buffer, buflen);
+-        HWREGB_OR_ACTIVE_EP(pipe->ep_local_index, (USB_BASE + MUSB_IND_TXCSRH_OFFSET), USB_TXCSRH1_MODE);
+-        HWREGB_SET_ACTIVE_EP(pipe->ep_local_index, (USB_BASE + MUSB_IND_TXCSRL_OFFSET), USB_TXCSRL1_TXRDY);
++        musb_write_packet(ep, buffer, buflen);
++        HWREGB(MUSB_EP_TXCSRH(ep)) |= USB_TXCSRH1_MODE;
++        HWREGB(MUSB_EP_TXCSRL(ep)) = USB_TXCSRL1_TXRDY;
+     }
+ }
+ 
+ void musb_intr_pipe_init(struct musb_pipe *pipe, uint8_t *buffer, uint32_t buflen)
+ {
+-    uint8_t ep_idx;
+-    uint8_t old_ep_index;
+-
+-    ep_idx = pipe->ep_addr & 0x7f;
+-    old_ep_index = musb_get_active_ep();
+-    /* select hw ep */
+-    musb_set_active_ep(pipe->ep_local_index);
++    uint8_t ep_idx = pipe->ep_addr & 0x7f;
++    uint8_t ep = pipe->ep_local_index;
+ 
+     if (pipe->ep_addr & 0x80) {
+-        HWREGB(USB_BASE + MUSB_IND_TXCSRH_OFFSET) &= ~USB_TXCSRH1_MODE;
+-        HWREGB(USB_BASE + MUSB_IND_RXCSRL_OFFSET) = USB_RXCSRL1_REQPKT;
++        HWREGB(MUSB_EP_TXCSRH(ep)) &= ~USB_TXCSRH1_MODE;
++        HWREGB(MUSB_EP_RXCSRL(ep)) = USB_RXCSRL1_REQPKT;
+     } else {
+         if (buflen > pipe->ep_mps) {
+             buflen = pipe->ep_mps;
+         }
+ 
+         musb_write_packet(ep_idx, buffer, buflen);
+-        HWREGB(USB_BASE + MUSB_IND_TXCSRH_OFFSET) |= USB_TXCSRH1_MODE;
+-        HWREGB(USB_BASE + MUSB_IND_TXCSRL_OFFSET) = USB_TXCSRL1_TXRDY;
++        HWREGB(MUSB_EP_TXCSRH(ep)) |= USB_TXCSRH1_MODE;
++        HWREGB(MUSB_EP_TXCSRL(ep)) = USB_TXCSRL1_TXRDY;
+     }
+-    musb_set_active_ep(old_ep_index);
+ }
+ 
+ /* Low-level helpers used by CherryUSB/driver/usb_driver.c.
+@@ -2646,6 +2757,12 @@ int usbh_kill_urb(struct usbh_urb *urb)
+ 
+     s_v16_urb[slot][dir] = NULL;
+     pipe->urb = NULL;
++#if CONFIG_USB_RISCV_BRIDGE
++    if (dir == 1U && slot < 8U) {
++        s_zlp_active[slot] = 0U;
++        s_rx_submit_len[slot] = 0U;
++    }
++#endif
+ 
+     if (pipe->waiter) {
+         pipe->waiter = false;
+@@ -2677,6 +2794,12 @@ static struct musb_wake musb_pipe_detach(struct musb_pipe *pipe)
+     bk_urb = pipe->urb;
+     bk_urb_sync_to_urb(wake.urb, bk_urb);
+     pipe->urb = NULL;
++#if CONFIG_USB_RISCV_BRIDGE
++    if (dir == 1U && slot < 8U) {
++        s_zlp_active[slot] = 0U;
++        s_rx_submit_len[slot] = 0U;
++    }
++#endif
+ 
+     if (pipe->waiter) {
+         pipe->waiter = false;

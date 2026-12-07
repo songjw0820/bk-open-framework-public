@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+name: bk7259_usb_4g_ecm
+chip: BK7259
+board: bk7259_qfn128b_evb_v1
+profile: minimal
+sdk:
+  repository: https://github.com/bekencorp/bk_avdk_smp.git
+  ref: release/v4.0.1.11
+  tag_object_sha: be5e89d4f6b2f6f444727cad5fd0908a8dc93499
+  peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+solution: null
+cp_template:
+  source: sdk
+  path: projects/app/cp
+sdk_patches:
+  manifest: sdk_patches/bk_avdk_smp/manifest.yaml
+  base_peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+verification:
+  sdk_peeled_commit_sha: 584b947920c414230f9909375f008e7d6a2c6c6b
+  ap_cp_build: pending_docker_patched_sdk
+components:
+  - bk_common
+  - bk_port
+  - bk_core_event
+  - bk_storage
+  - bk_board
+  - bk_net
+  - bk_modem_ecm

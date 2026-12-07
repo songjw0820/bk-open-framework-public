@@ -1,0 +1,39 @@
+BK Open Framework
+Copyright 2026 BK Open Framework Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+========================================================================
+Third-Party Acknowledgments and References
+========================================================================
+
+1. Xiaozhi WebSocket Protocol Reference
+   - Reference: 78/xiaozhi-esp32 (docs/websocket.md)
+   - License: MIT License
+   - Usage: `components/bk_ai_agent` implements a clean-room C client
+     referencing the public Xiaozhi WebSocket wire-format specification.
+
+2. Beken Armino SMP / BK AVDK SDK
+   - Upstream: bekencorp/bk_avdk_smp, bekencorp/bk_solution_ai
+   - License: Apache-2.0
+   - Usage: Referenced externally via `platforms/*.yaml` manifests.
+     Proprietary binary blobs and non-redistributable demo assets are
+     excluded from this repository.
+
+3. Optional CarPlay Component (Isolated License Boundary)
+   - Path: `components/bk_carplay`, `examples/carplay`
+   - License: GPL-3.0-or-later
+   - Usage: Kept self-contained from Apache-2.0 core framework components
+     and only linked when explicitly building the `carplay` example.
+     See `components/bk_carplay/NOTICE` for upstream credits and MFi
+     authentication material disclosures.

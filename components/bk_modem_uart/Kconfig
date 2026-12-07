@@ -1,0 +1,30 @@
+menu "BK Open Framework UART 4G Modem (AT)"
+    config BK_OF_MODEM_UART_ENABLE
+        bool "Enable BK Open Framework UART 4G AT Modem driver"
+        default n
+
+    config BK_OF_MODEM_UART_PORT
+        int "UART port ID for 4G modem"
+        default 1
+        depends on BK_OF_MODEM_UART_ENABLE
+
+    config BK_OF_MODEM_UART_BAUD
+        int "Default UART baud rate (bps)"
+        default 115200
+        depends on BK_OF_MODEM_UART_ENABLE
+
+    config BK_OF_MODEM_UART_POWER_GPIO
+        int "4G modem power enable GPIO (-1 if unused)"
+        default 21
+        depends on BK_OF_MODEM_UART_ENABLE
+
+    config BK_OF_MODEM_UART_DTR_GPIO
+        int "4G modem DTR/MRDY GPIO (-1 if unused)"
+        default 41
+        depends on BK_OF_MODEM_UART_ENABLE
+
+    config BK_OF_MODEM_UART_RI_GPIO
+        int "4G modem RI/INT/SRDY GPIO (-1 if unused)"
+        default 40
+        depends on BK_OF_MODEM_UART_ENABLE
+endmenu

@@ -1,0 +1,697 @@
+diff --git a/ap/components/bk_usb/CMakeLists.txt b/ap/components/bk_usb/CMakeLists.txt
+index 76263a09a..de7d88b40 100755
+--- a/ap/components/bk_usb/CMakeLists.txt
++++ b/ap/components/bk_usb/CMakeLists.txt
+@@ -230,6 +230,24 @@ if (CONFIG_USB)
+ 			)
+ 		endif() # CONFIG_USBH_CDC_ECM
+ 
++		if (CONFIG_USBH_CDC_NCM)
++			list(APPEND incs
++				${BK_CHERRYUSB_DIR}/platform/lwip
++			)
++			list(APPEND srcs
++				${BK_CHERRYUSB_DIR}/class/cdc/usbh_cdc_ncm.c
++			)
++			if (NOT CONFIG_USBH_CDC_ECM)
++				list(APPEND srcs
++					${BK_CHERRYUSB_DIR}/platform/lwip/usbh_lwip.c
++				)
++				set_source_files_properties(
++					${BK_CHERRYUSB_DIR}/platform/lwip/usbh_lwip.c
++					PROPERTIES COMPILE_FLAGS -Wno-error=cpp
++				)
++			endif()
++		endif() # CONFIG_USBH_CDC_NCM
++
+ 		if (CONFIG_USBH_SERIAL_CH340)
+ 			list(APPEND incs
+ 				bk_usbh_simulate_uart/
+diff --git a/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c b/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c
+index fa2ccc0cc..1d015913c 100644
+--- a/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c
++++ b/ap/components/bk_usb/CherryUSB/class/cdc/usbh_cdc_ncm.c
+@@ -3,6 +3,11 @@
+  *
+  * SPDX-License-Identifier: Apache-2.0
+  */
++#include <errno.h>
++#include <os/mem.h>
++#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
++#include "cache.h"
++#endif
+ #include "usbh_core.h"
+ #include "usbh_cdc_ncm.h"
+ 
+@@ -22,14 +27,18 @@
+ #define INTF_DESC_bAlternateSetting 3 /** Alternate setting offset */
+ 
+ #define CONFIG_USBHOST_CDC_NCM_ETH_MAX_SEGSZE 1514U
++#define CDC_NCM_PSRAM_RX_BUF_SIZE             (32U * 1024U)
+ 
+-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ncm_rx_buffer[CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE];
++static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ncm_rx_fallback[CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE];
++static uint8_t *g_cdc_ncm_rx_buffer = g_cdc_ncm_rx_fallback;
++static uint32_t g_cdc_ncm_rx_capacity = CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE;
+ static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ncm_tx_buffer[CONFIG_USBHOST_CDC_NCM_ETH_MAX_TX_SIZE];
+ static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ncm_inttx_buffer[USB_ALIGN_UP(16, CONFIG_USB_ALIGN_SIZE)];
+ 
+ static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_cdc_ncm_buf[USB_ALIGN_UP(32, CONFIG_USB_ALIGN_SIZE)];
+ 
+ static struct usbh_cdc_ncm g_cdc_ncm_class;
++static volatile bool g_cdc_ncm_rx_running = false;
+ 
+ static int usbh_cdc_ncm_get_ntb_parameters(struct usbh_cdc_ncm *cdc_ncm_class, struct cdc_ncm_ntb_parameters *param)
+ {
+@@ -75,11 +84,33 @@ static void print_ntb_parameters(struct cdc_ncm_ntb_parameters *param)
+     USB_LOG_RAW("wNtbOutMaxDatagrams: 0x%02x     \r\n", param->wNtbOutMaxDatagrams);
+ }
+ 
++static int usbh_cdc_ncm_set_ntb_input_size(struct usbh_cdc_ncm *cdc_ncm_class, uint32_t max_size)
++{
++    struct usb_setup_packet *setup;
++
++    if (!cdc_ncm_class || !cdc_ncm_class->hport) {
++        return -USB_ERR_INVAL;
++    }
++    setup = cdc_ncm_class->hport->setup;
++    setup->bmRequestType = USB_REQUEST_DIR_OUT | USB_REQUEST_CLASS | USB_REQUEST_RECIPIENT_INTERFACE;
++    setup->bRequest = 0x86; /* CDC_REQUEST_SET_NTB_INPUT_SIZE */
++    setup->wValue = 0;
++    setup->wIndex = cdc_ncm_class->ctrl_intf;
++    setup->wLength = 4;
++
++    g_cdc_ncm_buf[0] = (uint8_t)(max_size & 0xFFU);
++    g_cdc_ncm_buf[1] = (uint8_t)((max_size >> 8) & 0xFFU);
++    g_cdc_ncm_buf[2] = (uint8_t)((max_size >> 16) & 0xFFU);
++    g_cdc_ncm_buf[3] = (uint8_t)((max_size >> 24) & 0xFFU);
++
++    return usbh_control_transfer(cdc_ncm_class->hport, setup, g_cdc_ncm_buf);
++}
++
+ int usbh_cdc_ncm_get_connect_status(struct usbh_cdc_ncm *cdc_ncm_class)
+ {
+     int ret;
+ 
+-    usbh_int_urb_fill(&cdc_ncm_class->intin_urb, cdc_ncm_class->hport, cdc_ncm_class->intin, g_cdc_ncm_inttx_buffer, 16, USB_OSAL_WAITING_FOREVER, NULL, NULL);
++    usbh_int_urb_fill(&cdc_ncm_class->intin_urb, cdc_ncm_class->hport, cdc_ncm_class->intin, g_cdc_ncm_inttx_buffer, 16, 1000, NULL, NULL);
+     ret = usbh_submit_urb(&cdc_ncm_class->intin_urb);
+     if (ret < 0) {
+         return ret;
+@@ -94,6 +125,10 @@ int usbh_cdc_ncm_get_connect_status(struct usbh_cdc_ncm *cdc_ncm_class)
+     } else if (g_cdc_ncm_inttx_buffer[1] == CDC_ECM_NOTIFY_CODE_CONNECTION_SPEED_CHANGE) {
+         memcpy(cdc_ncm_class->speed, &g_cdc_ncm_inttx_buffer[8], 8);
+     }
++    USB_LOG_INFO("CDC NCM intin notify type=0x%02x val=%u conn=%d\r\n",
++                 (unsigned)g_cdc_ncm_inttx_buffer[1],
++                 (unsigned)g_cdc_ncm_inttx_buffer[2],
++                 cdc_ncm_class->connect_status ? 1 : 0);
+     return 0;
+ }
+ 
+@@ -109,6 +144,25 @@ static int usbh_cdc_ncm_connect(struct usbh_hubport *hport, uint8_t intf)
+ 
+     struct usbh_cdc_ncm *cdc_ncm_class = &g_cdc_ncm_class;
+ 
++#if CONFIG_USBH_APPLE_CARPLAY
++    /* Apple Config 6 has two CDC-NCM IFs. Empirically RTSP/CarPlay IPv6 rides the
++     * interrupt-EP (tether-style) NCM; binding the 0-EP "CarPlay" NCM yields
++     * 0x4301 ACK but tcp=0 / no rtsp_peer. Prefer INT-EP; skip 0-EP when both exist. */
++    if (hport->device_desc.idVendor == 0x05ACU &&
++        hport->config.intf[intf].altsetting[0].intf_desc.bNumEndpoints == 0U) {
++        for (uint8_t k = 0; k < hport->config.config_desc.bNumInterfaces; k++) {
++            const struct usb_interface_descriptor *id = &hport->config.intf[k].altsetting[0].intf_desc;
++            if (k != intf && id->bInterfaceClass == USB_DEVICE_CLASS_CDC &&
++                id->bInterfaceSubClass == 0x0DU && id->bNumEndpoints > 0U) {
++                hport->config.intf[intf].priv = NULL;
++                USB_LOG_INFO("CarPlay: skip 0-EP CDC NCM intf=%u (prefer INT-EP intf=%u)\r\n",
++                             (unsigned)intf, (unsigned)k);
++                return 0;
++            }
++        }
++    }
++#endif
++
+     memset(cdc_ncm_class, 0, sizeof(struct usbh_cdc_ncm));
+ 
+     cdc_ncm_class->hport = hport;
+@@ -142,25 +196,29 @@ static int usbh_cdc_ncm_connect(struct usbh_hubport *hport, uint8_t intf)
+     }
+ 
+ get_mac:
+-    if (mac_str_idx == 0xff) {
+-        USB_LOG_ERR("Do not find cdc ncm mac string\r\n");
+-        return -1;
+-    }
+-
+-    memset(mac_buffer, 0, 12);
+-    ret = usbh_get_string_desc(cdc_ncm_class->hport, mac_str_idx, (uint8_t *)mac_buffer, 12);
+-    if (ret < 0) {
+-        return ret;
++    ret = 0;
++    bool have_mac = false;
++    if (mac_str_idx != 0xff) {
++        memset(mac_buffer, 0, 12);
++        if (usbh_get_string_desc(cdc_ncm_class->hport, mac_str_idx, (uint8_t *)mac_buffer, 12) >= 0) {
++            for (int i = 0, j = 0; i < 12; i += 2, j++) {
++                char byte_str[3];
++                byte_str[0] = mac_buffer[i];
++                byte_str[1] = mac_buffer[i + 1];
++                byte_str[2] = '\0';
++                cdc_ncm_class->mac[j] = (unsigned char)strtoul(byte_str, NULL, 16);
++            }
++            have_mac = true;
++        }
+     }
+-
+-    for (int i = 0, j = 0; i < 12; i += 2, j++) {
+-        char byte_str[3];
+-        byte_str[0] = mac_buffer[i];
+-        byte_str[1] = mac_buffer[i + 1];
+-        byte_str[2] = '\0';
+-
+-        uint32_t byte = strtoul(byte_str, NULL, 16);
+-        cdc_ncm_class->mac[j] = (unsigned char)byte;
++    if (!have_mac) {
++        cdc_ncm_class->mac[0] = 0x02;
++        cdc_ncm_class->mac[1] = 0x00;
++        cdc_ncm_class->mac[2] = 0x5E;
++        cdc_ncm_class->mac[3] = (uint8_t)(hport->device_desc.idVendor & 0xFFU);
++        cdc_ncm_class->mac[4] = (uint8_t)(hport->device_desc.idProduct & 0xFFU);
++        cdc_ncm_class->mac[5] = intf;
++        USB_LOG_WRN("CDC NCM MAC string unavailable, using fallback local MAC\r\n");
+     }
+ 
+     USB_LOG_INFO("CDC NCM MAC address %02x:%02x:%02x:%02x:%02x:%02x\r\n",
+@@ -179,10 +237,54 @@ get_mac:
+ 
+     usbh_cdc_ncm_get_ntb_parameters(cdc_ncm_class, &cdc_ncm_class->ntb_param);
+     print_ntb_parameters(&cdc_ncm_class->ntb_param);
++    if (g_cdc_ncm_rx_buffer == g_cdc_ncm_rx_fallback) {
++        /* Pad +64B on both ends and align to 64B so D-cache clean/invalidate
++         * never shares a cache line with adjacent heap metadata. */
++        uint8_t *psram_raw = (uint8_t *)psram_malloc(CDC_NCM_PSRAM_RX_BUF_SIZE + 128U);
++        if (psram_raw != NULL) {
++            uintptr_t aligned = ((uintptr_t)psram_raw + 63U) & ~(uintptr_t)63U;
++            g_cdc_ncm_rx_buffer = (uint8_t *)aligned;
++            g_cdc_ncm_rx_capacity = CDC_NCM_PSRAM_RX_BUF_SIZE;
++            USB_LOG_INFO("CDC NCM Rx buffer allocated in PSRAM (%u bytes, addr=%p)\r\n",
++                         (unsigned int)g_cdc_ncm_rx_capacity, g_cdc_ncm_rx_buffer);
++        }
++    }
++    uint32_t ntb_req_size = g_cdc_ncm_rx_capacity;
++    if (cdc_ncm_class->ntb_param.dwNtbInMaxSize >= 2048U &&
++        cdc_ncm_class->ntb_param.dwNtbInMaxSize < ntb_req_size) {
++        ntb_req_size = cdc_ncm_class->ntb_param.dwNtbInMaxSize;
++    }
++    if (usbh_cdc_ncm_set_ntb_input_size(cdc_ncm_class, ntb_req_size) < 0) {
++        USB_LOG_WRN("CDC NCM SET_NTB_INPUT_SIZE(%u) failed\r\n",
++                    (unsigned int)ntb_req_size);
++    }
+ 
+-    /* enable int ep */
+-    ep_desc = &hport->config.intf[intf].altsetting[0].ep[0].ep_desc;
+-    USBH_EP_INIT(cdc_ncm_class->intin, ep_desc);
++#if CONFIG_USBH_APPLE_CARPLAY
++    /* Same request as CDC-ECM: without it some iPhone NCM paths forward almost
++     * no unicast/multicast to the host (link.rx stays ~0 after 0x4301 ACK). */
++    {
++        struct usb_setup_packet *setup = cdc_ncm_class->hport->setup;
++        setup->bmRequestType = USB_REQUEST_DIR_OUT | USB_REQUEST_CLASS | USB_REQUEST_RECIPIENT_INTERFACE;
++        setup->bRequest = CDC_REQUEST_SET_ETHERNET_PACKET_FILTER;
++        setup->wValue = 0x000FU; /* PROMISCUOUS|ALL_MULTICAST|DIRECTED|BROADCAST */
++        setup->wIndex = cdc_ncm_class->ctrl_intf;
++        setup->wLength = 0;
++        if (usbh_control_transfer(cdc_ncm_class->hport, setup, NULL) < 0) {
++            USB_LOG_WRN("CDC NCM SET_ETHERNET_PACKET_FILTER failed\r\n");
++        } else {
++            USB_LOG_INFO("CDC NCM packet filter=0x000F\r\n");
++        }
++    }
++#endif
++
++    /* enable int ep only if present (Apple CarPlay NCM control IF has 0 endpoints) */
++    if (hport->config.intf[intf].altsetting[0].intf_desc.bNumEndpoints > 0) {
++        ep_desc = &hport->config.intf[intf].altsetting[0].ep[0].ep_desc;
++        USBH_EP_INIT(cdc_ncm_class->intin, ep_desc);
++    } else {
++        cdc_ncm_class->intin = NULL;
++        USB_LOG_INFO("CDC NCM control IF has no interrupt EP, assuming link up\r\n");
++    }
+ 
+     if (hport->config.intf[intf + 1].altsetting_num > 1) {
+         altsetting = hport->config.intf[intf + 1].altsetting_num - 1;
+@@ -226,6 +328,7 @@ static int usbh_cdc_ncm_disconnect(struct usbh_hubport *hport, uint8_t intf)
+     struct usbh_cdc_ncm *cdc_ncm_class = (struct usbh_cdc_ncm *)hport->config.intf[intf].priv;
+ 
+     if (cdc_ncm_class) {
++        cdc_ncm_class->connect_status = false;
+         if (cdc_ncm_class->bulkin) {
+             usbh_kill_urb(&cdc_ncm_class->bulkin_urb);
+         }
+@@ -254,13 +357,13 @@ void usbh_cdc_ncm_rx_thread(CONFIG_USB_OSAL_THREAD_SET_ARGV)
+ {
+     uint32_t g_cdc_ncm_rx_length;
+     int ret;
+-#if CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE <= (16 * 1024)
+-    uint32_t transfer_size = CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE;
+-#else
+-    uint32_t transfer_size = (16 * 1024);
+-#endif
+ 
+     (void)CONFIG_USB_OSAL_THREAD_GET_ARGV;
++    if (__atomic_exchange_n(&g_cdc_ncm_rx_running, true, __ATOMIC_ACQ_REL)) {
++        USB_LOG_WRN("CDC NCM rx thread already running, exiting duplicate\r\n");
++        usb_osal_thread_delete(NULL);
++        return;
++    }
+     USB_LOG_INFO("Create cdc ncm rx thread\r\n");
+     // clang-format off
+ find_class:
+@@ -270,46 +373,139 @@ find_class:
+         goto delete;
+     }
+ 
++    if (g_cdc_ncm_class.intin == NULL) {
++        g_cdc_ncm_class.connect_status = true;
++    }
++    bool got_intin = false;
+     while (g_cdc_ncm_class.connect_status == false) {
+         ret = usbh_cdc_ncm_get_connect_status(&g_cdc_ncm_class);
++        if (ret == -USB_ERR_TIMEOUT || ret == -ETIMEDOUT) {
++            USB_LOG_WRN("CDC NCM intin notify timed out (ret=%d), assuming link up\r\n", ret);
++            g_cdc_ncm_class.connect_status = true;
++            break;
++        }
+         if (ret < 0) {
+             usb_osal_msleep(100);
+             goto find_class;
+         }
++        got_intin = true;
++    }
++    if (got_intin && g_cdc_ncm_class.intin != NULL) {
++        /* Drain follow-up CONNECTION_SPEED_CHANGE (0x2A) notification; iOS NCM
++         * keeps Bulk IN/OUT stalled until both 0x00 and 0x2A are consumed. */
++        (void)usbh_cdc_ncm_get_connect_status(&g_cdc_ncm_class);
+     }
+ 
+     g_cdc_ncm_rx_length = 0;
+     while (1) {
+-        usbh_bulk_urb_fill(&g_cdc_ncm_class.bulkin_urb, g_cdc_ncm_class.hport, g_cdc_ncm_class.bulkin, &g_cdc_ncm_rx_buffer[g_cdc_ncm_rx_length], transfer_size, USB_OSAL_WAITING_FOREVER, NULL, NULL);
++        if (!g_cdc_ncm_class.connect_status ||
++            g_cdc_ncm_class.hport == NULL ||
++            g_cdc_ncm_class.bulkin == NULL) {
++            goto find_class;
++        }
++        uint32_t remain = (g_cdc_ncm_rx_length < g_cdc_ncm_rx_capacity)
++                              ? (g_cdc_ncm_rx_capacity - g_cdc_ncm_rx_length)
++                              : 0U;
++        if (remain == 0U) {
++            USB_LOG_ERR("CDC NCM Rx overflow (%u bytes), dropping NTB\r\n",
++                        (unsigned int)g_cdc_ncm_rx_length);
++            g_cdc_ncm_rx_length = 0;
++            continue;
++        }
++        uint32_t req_len = (remain > 16384U) ? 16384U : remain;
++        uint32_t rx_off = g_cdc_ncm_rx_length;
++#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
++        if (g_cdc_ncm_rx_buffer != g_cdc_ncm_rx_fallback) {
++            /* Flush any dirty bytes (e.g. from memmove) and drop stale AP cache
++             * lines in the Bulk IN target window before RISC-V/MUSB writes to PSRAM. */
++            uint32_t line_start = rx_off & ~63U;
++            uint32_t line_end = (rx_off + req_len + 63U) & ~63U;
++            arch_dcache_flush_and_invd_range(&g_cdc_ncm_rx_buffer[line_start],
++                                             line_end - line_start);
++        }
++#endif
++        usbh_bulk_urb_fill(&g_cdc_ncm_class.bulkin_urb, g_cdc_ncm_class.hport, g_cdc_ncm_class.bulkin, &g_cdc_ncm_rx_buffer[rx_off], req_len, USB_OSAL_WAITING_FOREVER, NULL, NULL);
+         ret = usbh_submit_urb(&g_cdc_ncm_class.bulkin_urb);
+         if (ret < 0) {
+-            goto find_class;
++            g_cdc_ncm_rx_length = 0;
++            if (ret == -USB_ERR_NOTCONN || ret == -USB_ERR_SHUTDOWN || ret == -ENODEV ||
++                usbh_find_class_instance(DEV_FORMAT) == NULL ||
++                g_cdc_ncm_class.hport == NULL || !g_cdc_ncm_class.hport->connected) {
++                goto find_class;
++            }
++            usb_osal_msleep(2);
++            continue;
+         }
+ 
+-        g_cdc_ncm_rx_length += g_cdc_ncm_class.bulkin_urb.actual_length;
++        uint32_t got = g_cdc_ncm_class.bulkin_urb.actual_length;
++#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
++        if (got > 0U && g_cdc_ncm_rx_buffer != g_cdc_ncm_rx_fallback) {
++            /* Invalidate-only (never clean) so AP reads fresh RISC-V/MUSB data
++             * and drops any speculative prefetch lines in the received range. */
++            uint32_t line_start = rx_off & ~63U;
++            uint32_t line_end = (rx_off + got + 63U) & ~63U;
++            bk_dcache_invalidate_for_consumer(&g_cdc_ncm_rx_buffer[line_start],
++                                              line_end - line_start);
++        }
++#endif
++        g_cdc_ncm_rx_length += got;
+ 
+-        /* A transfer is complete because last packet is a short packet.
+-         * Short packet is not zero, match g_cdc_ncm_rx_length % USB_GET_MAXPACKETSIZE(g_cdc_ncm_class.bulkin->wMaxPacketSize).
+-         * Short packet is zero, check if g_cdc_ncm_class.bulkin_urb.actual_length < transfer_size, for example transfer is complete with size is 1024 < 2048.
+-        */
+-        if ((g_cdc_ncm_rx_length % USB_GET_MAXPACKETSIZE(g_cdc_ncm_class.bulkin->wMaxPacketSize)) ||
+-            (g_cdc_ncm_class.bulkin_urb.actual_length < transfer_size)) {
+-            USB_LOG_DBG("rxlen:%d\r\n", g_cdc_ncm_rx_length);
++        /* Ignore standalone 0-byte ZLP that follows an exact 512B-aligned NTB. */
++        if (g_cdc_ncm_rx_length == 0) {
++            continue;
++        }
+ 
++        /* Drain one or more complete NTBs using NTH16 wBlockLength framing.
++         * Handles both: (1) an NTB split across multiple Bulk IN URBs (e.g.
++         * MUSB ZLP timeout mid-NTB), and (2) back-to-back NTBs coalesced into
++         * one Bulk IN URB when the first NTB is an exact 512B multiple without ZLP. */
++        while (g_cdc_ncm_rx_length >= sizeof(struct cdc_ncm_nth16)) {
+             struct cdc_ncm_nth16 *nth16 = (struct cdc_ncm_nth16 *)&g_cdc_ncm_rx_buffer[0];
+             if ((nth16->dwSignature != CDC_NCM_NTH16_SIGNATURE) ||
+                 (nth16->wHeaderLength != 12) ||
+-                (nth16->wBlockLength != g_cdc_ncm_rx_length)) {
+-                USB_LOG_ERR("invalid rx nth16\r\n");
++                (nth16->wBlockLength < sizeof(struct cdc_ncm_nth16)) ||
++                (nth16->wBlockLength > g_cdc_ncm_rx_capacity)) {
++                USB_LOG_ERR("invalid rx nth16 sig=0x%08x hlen=%u blen=%u rx=%u\r\n",
++                            (unsigned int)nth16->dwSignature,
++                            (unsigned int)nth16->wHeaderLength,
++                            (unsigned int)nth16->wBlockLength,
++                            (unsigned int)g_cdc_ncm_rx_length);
+                 g_cdc_ncm_rx_length = 0;
+-                continue;
++                break;
+             }
+ 
++            uint32_t ntb_len = nth16->wBlockLength;
++            if (g_cdc_ncm_rx_length < ntb_len) {
++                /* Partial NTB received; keep accumulating on next Bulk IN URB. */
++                break;
++            }
++
++            USB_LOG_DBG("rxlen:%u ntb:%u\r\n", (unsigned int)g_cdc_ncm_rx_length, (unsigned int)ntb_len);
++
++#if CONFIG_USBH_APPLE_CARPLAY
++            /* Same checker the host tests run. Declared here so CherryUSB does not
++             * compile the GPL ncm.c translation unit. Non-CarPlay keeps the walk below. */
++            {
++                bool bk_cp_ntb16_parse(const uint8_t *block, size_t block_len,
++                                       bool (*on_frame)(const uint8_t *frame, size_t len, void *ctx),
++                                       void *ctx);
++                if (!bk_cp_ntb16_parse(g_cdc_ncm_rx_buffer, ntb_len, NULL, NULL)) {
++                    USB_LOG_ERR("invalid rx ntb16 len=%u\r\n", (unsigned int)ntb_len);
++                    goto consume_ntb;
++                }
++            }
++#endif
++            if ((uint32_t)nth16->wNdpIndex + sizeof(struct cdc_ncm_ndp16) > ntb_len) {
++                USB_LOG_ERR("invalid rx ndp16 offset %u > %u\r\n",
++                            (unsigned int)nth16->wNdpIndex, (unsigned int)ntb_len);
++                goto consume_ntb;
++            }
+             struct cdc_ncm_ndp16 *ndp16 = (struct cdc_ncm_ndp16 *)&g_cdc_ncm_rx_buffer[nth16->wNdpIndex];
+-            if ((ndp16->dwSignature != CDC_NCM_NDP16_SIGNATURE_NCM0) && (ndp16->dwSignature != CDC_NCM_NDP16_SIGNATURE_NCM1)) {
++            if (((ndp16->dwSignature != CDC_NCM_NDP16_SIGNATURE_NCM0) && (ndp16->dwSignature != CDC_NCM_NDP16_SIGNATURE_NCM1)) ||
++                (ndp16->wLength < 12) ||
++                ((uint32_t)nth16->wNdpIndex + ndp16->wLength > ntb_len)) {
+                 USB_LOG_ERR("invalid rx ndp16\r\n");
+-                g_cdc_ncm_rx_length = 0;
+-                continue;
++                goto consume_ntb;
+             }
+ 
+             uint16_t datagram_num = (ndp16->wLength - 8) / 4;
+@@ -317,7 +513,11 @@ find_class:
+             USB_LOG_DBG("datagram num:%02x\r\n", datagram_num);
+             for (uint16_t i = 0; i < datagram_num; i++) {
+                 struct cdc_ncm_ndp16_datagram *ndp16_datagram = (struct cdc_ncm_ndp16_datagram *)&g_cdc_ncm_rx_buffer[nth16->wNdpIndex + 8 + 4 * i];
+-                if (ndp16_datagram->wDatagramIndex && ndp16_datagram->wDatagramLength) {
++                if (ndp16_datagram->wDatagramIndex == 0 && ndp16_datagram->wDatagramLength == 0) {
++                    break;
++                }
++                if (ndp16_datagram->wDatagramIndex && ndp16_datagram->wDatagramLength &&
++                    ((uint32_t)ndp16_datagram->wDatagramIndex + ndp16_datagram->wDatagramLength <= ntb_len)) {
+                     USB_LOG_DBG("ndp16_datagram index:%02x, length:%02x\r\n", ndp16_datagram->wDatagramIndex, ndp16_datagram->wDatagramLength);
+ 
+                     uint8_t *buf = (uint8_t *)&g_cdc_ncm_rx_buffer[ndp16_datagram->wDatagramIndex];
+@@ -325,21 +525,19 @@ find_class:
+                 }
+             }
+ 
+-            g_cdc_ncm_rx_length = 0;
+-        } else {
+-#if CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE <= (16 * 1024)
+-            if (g_cdc_ncm_rx_length == CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE) {
+-#else
+-            if ((g_cdc_ncm_rx_length + (16 * 1024)) > CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE) {
+-#endif
+-                USB_LOG_ERR("Rx packet is overflow, please reduce tcp window size or increase CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE\r\n");
+-                while (1) {
+-                }
++consume_ntb:
++            if (g_cdc_ncm_rx_length > ntb_len) {
++                uint32_t trailing = g_cdc_ncm_rx_length - ntb_len;
++                memmove(g_cdc_ncm_rx_buffer, &g_cdc_ncm_rx_buffer[ntb_len], trailing);
++                g_cdc_ncm_rx_length = trailing;
++            } else {
++                g_cdc_ncm_rx_length = 0;
+             }
+         }
+     }
+     // clang-format off
+ delete:
++    __atomic_store_n(&g_cdc_ncm_rx_running, false, __ATOMIC_RELEASE);
+     USB_LOG_INFO("Delete cdc ncm rx thread\r\n");
+     usb_osal_thread_delete(NULL);
+     // clang-format on
+@@ -353,10 +551,16 @@ uint8_t *usbh_cdc_ncm_get_eth_txbuf(void)
+ int usbh_cdc_ncm_eth_output(uint32_t buflen)
+ {
+     struct cdc_ncm_ndp16_datagram *ndp16_datagram;
++    int ret;
+ 
+-    if (g_cdc_ncm_class.connect_status == false) {
++    struct usbh_hubport *hport = g_cdc_ncm_class.hport;
++    struct usb_endpoint_descriptor *bulkout = g_cdc_ncm_class.bulkout;
++    if (g_cdc_ncm_class.connect_status == false ||
++        hport == NULL ||
++        bulkout == NULL) {
+         return -USB_ERR_NOTCONN;
+     }
++    uint8_t ep_addr = bulkout->bEndpointAddress;
+ 
+     struct cdc_ncm_nth16 *nth16 = (struct cdc_ncm_nth16 *)&g_cdc_ncm_tx_buffer[0];
+ 
+@@ -382,8 +586,14 @@ int usbh_cdc_ncm_eth_output(uint32_t buflen)
+ 
+     USB_LOG_DBG("txlen:%d\r\n", nth16->wBlockLength);
+ 
+-    usbh_bulk_urb_fill(&g_cdc_ncm_class.bulkout_urb, g_cdc_ncm_class.hport, g_cdc_ncm_class.bulkout, g_cdc_ncm_tx_buffer, nth16->wBlockLength, USB_OSAL_WAITING_FOREVER, NULL, NULL);
+-    return usbh_submit_urb(&g_cdc_ncm_class.bulkout_urb);
++    usbh_bulk_urb_fill(&g_cdc_ncm_class.bulkout_urb, hport, bulkout, g_cdc_ncm_tx_buffer, nth16->wBlockLength, 500, NULL, NULL);
++    ret = usbh_submit_urb(&g_cdc_ncm_class.bulkout_urb);
++    if (ret < 0) {
++        USB_LOG_WRN("CDC NCM TX err=%d ep=0x%02x len=%u\r\n",
++                    ret, (unsigned)ep_addr,
++                    (unsigned)nth16->wBlockLength);
++    }
++    return ret;
+ }
+ 
+ const struct usbh_class_driver cdc_ncm_class_driver = {
+diff --git a/ap/components/bk_usb/CherryUSB/platform/lwip/usbh_lwip.c b/ap/components/bk_usb/CherryUSB/platform/lwip/usbh_lwip.c
+index bb84f624f..dd5f5f7d2 100644
+--- a/ap/components/bk_usb/CherryUSB/platform/lwip/usbh_lwip.c
++++ b/ap/components/bk_usb/CherryUSB/platform/lwip/usbh_lwip.c
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ #include "netif/etharp.h"
++#if LWIP_IPV6
++#include "lwip/ethip6.h"
++#endif
+ #include "lwip/netif.h"
+ #include "lwip/netifapi.h"
+ #include "lwip/pbuf.h"
+@@ -49,9 +52,9 @@
+ // #define CONFIG_USBHOST_PLATFORM_ASIX
+ // #define CONFIG_USBHOST_PLATFORM_RTL8152
+ 
+-ip_addr_t g_ipaddr;
+-ip_addr_t g_netmask;
+-ip_addr_t g_gateway;
++ip4_addr_t g_ipaddr;
++ip4_addr_t g_netmask;
++ip4_addr_t g_gateway;
+ 
+ void usbh_lwip_eth_output_common(struct pbuf *p, uint8_t *buf)
+ {
+@@ -435,12 +438,18 @@ void usbh_cdc_ncm_eth_input(uint8_t *buf, uint32_t buflen)
+     usbh_lwip_eth_input_common(&g_cdc_ncm_netif, buf, buflen);
+ }
+ 
++static bool g_cdc_ncm_netif_added = false;
++
+ static err_t usbh_cdc_ncm_if_init(struct netif *netif)
+ {
+     LWIP_ASSERT("netif != NULL", (netif != NULL));
+ 
+     netif->mtu = 1500;
+     netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP | NETIF_FLAG_UP;
++#if LWIP_IPV6
++    netif->flags |= NETIF_FLAG_MLD6;
++    netif->output_ip6 = ethip6_output;
++#endif
+     netif->state = NULL;
+     netif->name[0] = 'E';
+     netif->name[1] = 'X';
+@@ -453,6 +462,13 @@ void usbh_cdc_ncm_run(struct usbh_cdc_ncm *cdc_ncm_class)
+ {
+     struct netif *netif = &g_cdc_ncm_netif;
+ 
++    LOCK_TCPIP_CORE();
++    if (g_cdc_ncm_netif_added) {
++        netif_set_down(netif);
++        netif_remove(netif);
++        g_cdc_ncm_netif_added = false;
++    }
++    memset(netif, 0, sizeof(*netif));
+     netif->hwaddr_len = 6;
+     memcpy(netif->hwaddr, cdc_ncm_class->mac, 6);
+ 
+@@ -461,21 +477,34 @@ void usbh_cdc_ncm_run(struct usbh_cdc_ncm *cdc_ncm_class)
+     IP4_ADDR(&g_gateway, 0, 0, 0, 0);
+ 
+     netif = netif_add(netif, &g_ipaddr, &g_netmask, &g_gateway, NULL, usbh_cdc_ncm_if_init, tcpip_input);
+-    netif_set_default(netif);
+-    while (!netif_is_up(netif)) {
++    if (netif != NULL) {
++        g_cdc_ncm_netif_added = true;
++#if LWIP_IPV6
++        netif_create_ip6_linklocal_address(netif, 1);
++        /* USB NCM is point-to-point; DAD often stalls (TENTATIVE) before RX is
++         * up, which blocks CarPlay 0x4301. Force preferred link-local. */
++        netif_ip6_addr_set_state(netif, 0, IP6_ADDR_PREFERRED);
++#endif
++        netif_set_link_up(netif);
++        netif_set_up(netif);
++        netif_set_default(netif);
+     }
++    UNLOCK_TCPIP_CORE();
+ 
+-    dhcp_handle = usb_osal_timer_create("dhcp", 200, dhcp_timeout, netif, true);
+-    if (dhcp_handle == NULL) {
+-        USB_LOG_ERR("timer creation failed! \r\n");
+-        while (1) {
+-        }
++    if (netif == NULL) {
++        USB_LOG_ERR("CDC NCM netif_add failed\r\n");
++        return;
+     }
+ 
+     usb_osal_thread_create("usbh_cdc_ncm_rx", 2048, CONFIG_USBHOST_PSC_PRIO + 1, usbh_cdc_ncm_rx_thread, NULL);
+-#if LWIP_DHCP
+-    dhcp_start(netif);
+-    usb_osal_timer_start(dhcp_handle);
++#if LWIP_DHCP && !CONFIG_USBH_APPLE_CARPLAY
++    dhcp_handle = usb_osal_timer_create("dhcp", 200, dhcp_timeout, netif, true);
++    if (dhcp_handle != NULL) {
++        LOCK_TCPIP_CORE();
++        dhcp_start(netif);
++        UNLOCK_TCPIP_CORE();
++        usb_osal_timer_start(dhcp_handle);
++    }
+ #endif
+ }
+ 
+@@ -484,13 +513,23 @@ void usbh_cdc_ncm_stop(struct usbh_cdc_ncm *cdc_ncm_class)
+     struct netif *netif = &g_cdc_ncm_netif;
+     (void)cdc_ncm_class;
+ 
+-#if LWIP_DHCP
+-    dhcp_stop(netif);
+-    dhcp_cleanup(netif);
+-    usb_osal_timer_delete(dhcp_handle);
++#if LWIP_DHCP && !CONFIG_USBH_APPLE_CARPLAY
++    if (dhcp_handle != NULL) {
++        usb_osal_timer_delete(dhcp_handle);
++        dhcp_handle = NULL;
++    }
+ #endif
+-    netif_set_down(netif);
+-    netif_remove(netif);
++    LOCK_TCPIP_CORE();
++    if (g_cdc_ncm_netif_added) {
++#if LWIP_DHCP && !CONFIG_USBH_APPLE_CARPLAY
++        dhcp_stop(netif);
++        dhcp_cleanup(netif);
++#endif
++        netif_set_down(netif);
++        netif_remove(netif);
++        g_cdc_ncm_netif_added = false;
++    }
++    UNLOCK_TCPIP_CORE();
+ }
+ #endif
+ 
+diff --git a/ap/components/bk_usb/Kconfig b/ap/components/bk_usb/Kconfig
+index 1ae0420bb..0ab1271ae 100755
+--- a/ap/components/bk_usb/Kconfig
++++ b/ap/components/bk_usb/Kconfig
+@@ -292,6 +292,25 @@ menu "Bk_usb"
+ 				isochronous): under this layout a 1024-byte endpoint landing in
+ 				indices 1..4 would overrun the next slot.
+ 
++		config USBH_CDC_NCM
++			depends on USB_HOST
++			bool "Enable Usb Host Cdc Ncm"
++			default n
++			help
++				Enable the CherryUSB CDC-NCM host class and its lwIP glue, used for
++				USB NCM network devices such as wired Apple CarPlay. Requires
++				LWIP_TCPIP_THREAD_STACKSIZE >= 1024.
++
++		config USBH_APPLE_CARPLAY
++			depends on USB_HOST
++			bool "Enable USB Host sizing for Apple CarPlay composite devices"
++			default n
++			help
++				Raise CherryUSB host descriptor and interface limits
++				(CONFIG_USBHOST_MAX_INTERFACES=12, CONFIG_USBHOST_REQUEST_BUFFER_LEN=4096)
++				while keeping CONFIG_USBHOST_MAX_INTF_ALTSETTINGS=12 so iPhone
++				multi-configuration CarPlay descriptors parse without overflow.
++
+ 		config USB_CHARGE
+ 			bool "Enable Usb Charge"
+ 			default n
+diff --git a/ap/include/components/cherryusb/usb_config.h b/ap/include/components/cherryusb/usb_config.h
+index 90c5ae5a2..c1132d027 100755
+--- a/ap/include/components/cherryusb/usb_config.h
++++ b/ap/include/components/cherryusb/usb_config.h
+@@ -168,6 +168,23 @@
+ #if CONFIG_USBH_CDC_ECM
+ #define CONFIG_USBHOST_PLATFORM_CDC_ECM
+ #endif
++#if CONFIG_USBH_CDC_NCM
++#ifndef CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE
++#define CONFIG_USBHOST_CDC_NCM_ETH_MAX_RX_SIZE 4096U
++#endif
++#ifndef CONFIG_USBHOST_CDC_NCM_ETH_MAX_TX_SIZE
++#define CONFIG_USBHOST_CDC_NCM_ETH_MAX_TX_SIZE 2048U
++#endif
++#if !CONFIG_USBH_CDC_ECM
++#define CONFIG_USBHOST_PLATFORM_CDC_NCM
++#endif
++#endif
++#if CONFIG_USBH_APPLE_CARPLAY
++#undef CONFIG_USBHOST_MAX_INTERFACES
++#define CONFIG_USBHOST_MAX_INTERFACES 12
++#undef CONFIG_USBHOST_REQUEST_BUFFER_LEN
++#define CONFIG_USBHOST_REQUEST_BUFFER_LEN 4096
++#endif
+ #ifndef CONFIG_USBHOST_MAX_BUS
+ #define CONFIG_USBHOST_MAX_BUS 1
+ #endif

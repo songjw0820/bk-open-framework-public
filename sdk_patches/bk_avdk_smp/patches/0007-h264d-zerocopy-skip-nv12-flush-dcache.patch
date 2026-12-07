@@ -1,0 +1,49 @@
+diff --git a/ap/components/bk_vpu/bk_decoder/h264d/src/bk_h264_decode_frame_zerocopy_ctlr.c b/ap/components/bk_vpu/bk_decoder/h264d/src/bk_h264_decode_frame_zerocopy_ctlr.c
+index d90b24d83..7d387273d 100644
+--- a/ap/components/bk_vpu/bk_decoder/h264d/src/bk_h264_decode_frame_zerocopy_ctlr.c
++++ b/ap/components/bk_vpu/bk_decoder/h264d/src/bk_h264_decode_frame_zerocopy_ctlr.c
+@@ -131,6 +131,19 @@ static void frame_done_cb(int status, void *args)
+ 	}
+ }
+ 
++static void *h264_zc_pool_alloc(uint32_t size, uint32_t align)
++{
++	void *ptr = h264_decode_mem_malloc_align(size, align);
++#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
++	/* Flush once on slot allocation so stale dirty CPU cache lines from prior
++	 * heap reuse cannot evict over VPU NV12 writes after per-DEQUEUE flush is skipped. */
++	if (ptr != NULL && size > 0U) {
++		flush_dcache(ptr, (long)size);
++	}
++#endif
++	return ptr;
++}
++
+ static avdk_err_t h264_decode_ctlr_init(bk_h264_decode_ctlr_handle_t handle)
+ {
+ 	private_h264_decode_frame_zerocopy_ctlr_t *ctrl = __containerof(handle, private_h264_decode_frame_zerocopy_ctlr_t, ops);
+@@ -152,7 +165,7 @@ static avdk_err_t h264_decode_ctlr_init(bk_h264_decode_ctlr_handle_t handle)
+ 
+ 	disp_depth = (ctrl->config.disp_depth != 0U) ? ctrl->config.disp_depth : H264_DECODE_FRAME_ZC_DISP_DEPTH_DEF;
+ 	if (h264d_fbpool_create(&ctrl->pool, H264_DECODE_FRAME_ZC_ALIGN, disp_depth,
+-				h264_decode_mem_malloc_align, h264_decode_mem_free) != AVDK_ERR_OK ||
++				h264_zc_pool_alloc, h264_decode_mem_free) != AVDK_ERR_OK ||
+ 	    ctrl->pool == NULL) {
+ 		LOGE("%s %d h264d_fbpool_create failed\r\n", __func__, __LINE__);
+ 		ret = AVDK_ERR_GENERIC;
+@@ -378,11 +391,10 @@ static avdk_err_t h264_decode_ctlr_dequeue(private_h264_decode_frame_zerocopy_ct
+ 		return vret;
+ 	}
+ 
+-#if CONFIG_L2_CACHE_ENABLE || CONFIG_DCACHE
+-	if (frm.data != NULL && frm.data_len > 0U) {
+-		flush_dcache(frm.data, (long)frm.data_len);
+-	}
+-#endif
++	/* Skip flush_dcache on NV12 display frames: VPU writes via write-through /
++	 * device path and GPU/DPU consumers never involve the CPU in the pixels.
++	 * Flushing ~884 KB on every DEQUEUE (including frames that are immediately
++	 * RELEASE'd) only burns bus bandwidth under CarPlay drain-latest drop. */
+ 
+ 	dq->frame.data = frm.data;
+ 	dq->frame.data_len = frm.data_len;

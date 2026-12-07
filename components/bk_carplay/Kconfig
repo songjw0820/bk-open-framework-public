@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+menu "BK Open Framework CarPlay"
+
+    config BK_OF_CARPLAY_ENABLE
+        bool "Enable BK Open Framework wired CarPlay component (bk_carplay)"
+        default n
+        help
+            Enable the wired Apple CarPlay protocol/media foundation component
+            (USBMUX/NCM descriptor discovery, NTB16 framing, session FSM,
+            display/touch rotation mapping, H.264 AU queue, LPCM mixer,
+            and CherryUSB Apple multi-configuration host hook).
+            Note: Supports binding a hardware or software bk_cp_auth_provider_t
+            at runtime; BK7259 bring-up includes an embedded software P-256 MFi
+            provider (bk_carplay_auth_sw_get()).
+
+    config BK_CP_DEBUG_NCM_TAP
+        bool "Log the first NCM packets"
+        depends on BK_OF_CARPLAY_ENABLE
+        default n
+        help
+            Install a temporary netif tap that logs the first few NCM
+            frames. Off in normal firmware.
+
+endmenu
