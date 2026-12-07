@@ -221,6 +221,7 @@ class TestPrebuiltTooling(unittest.TestCase):
             self.assertFalse((out_dir / "components" / "bk_carplay" / "src").exists())
             self.assertFalse((out_dir / "components" / "bk_carplay" / "airplay").exists())
             self.assertFalse((out_dir / ".github" / "workflows" / "release-prebuilt.yml").exists())
+            self.assertFalse((out_dir / ".github" / "workflows" / "sync-public.yml").exists())
             self.assertTrue((out_dir / "components" / "bk_net_diag" / "include" / "bk_net_diag.h").is_file())
             self.assertTrue((out_dir / "components" / "bk_carplay" / "include" / "bk_carplay.h").is_file())
             self.assertTrue((out_dir / "prebuilt" / "manifest.yaml").is_file())

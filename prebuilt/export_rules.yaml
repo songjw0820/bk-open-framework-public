@@ -9,6 +9,7 @@ strip_paths:
   - components/bk_carplay/airplay_compat
   - components/bk_carplay/tests
   - .github/workflows/release-prebuilt.yml
+  - .github/workflows/sync-public.yml
 exclude_top_level:
   - .git
   - .build
