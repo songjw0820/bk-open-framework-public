@@ -456,7 +456,12 @@ static void on_usbmux_event(bool connected, bool lockdown_ok, void *ctx)
         if (bk_carplay_get_status(s_cp, &st) == BK_OK && st.usb_eps_valid && st.usb_eps.has_ncm) {
             ncm_if = (int)st.usb_eps.ncm.control_intf;
         }
-        bk_carplay_lockdown_set_iap2_cfg(ncm_if, bk_carplay_auth_sw_get(), on_iap2_event, NULL);
+#if defined(BK_OF_CARPLAY_HAS_AUTH_SW)
+        const bk_cp_auth_provider_t *iap2_auth = bk_carplay_auth_sw_get();
+#else
+        const bk_cp_auth_provider_t *iap2_auth = NULL;
+#endif
+        bk_carplay_lockdown_set_iap2_cfg(ncm_if, iap2_auth, on_iap2_event, NULL);
         snprintf(s_lockdown_detail, sizeof(s_lockdown_detail), "QUERY_OK");
         LOGI("Lockdown QueryType VERIFIED; binding AirPlay to NCM LL before TLS (ncm_if=%d)...\r\n", ncm_if);
         /* Sequence: boot task NCM-LL prebind + RTSP listen, THEN lockdown TLS.
@@ -696,7 +701,9 @@ static void carplay_boot_task(void *arg)
 {
     (void)arg;
 
+#if defined(BK_OF_CARPLAY_HAS_AUTH_SW)
     bk_carplay_auth_sw_init();
+#endif
     net_ipv4stack_init();
 
     /* One listen socket for the whole boot — creating another during QueryType
@@ -717,11 +724,18 @@ static void carplay_boot_task(void *arg)
         LOGE("bk_carplay_create failed\r\n");
         goto out;
     }
+#if defined(BK_OF_CARPLAY_HAS_AUTH_SW)
     const bk_cp_auth_provider_t *auth = bk_carplay_auth_sw_get();
     bk_cp_airplay_set_auth_provider(auth);
     if (bk_carplay_set_auth_provider(s_cp, auth) != BK_OK) {
         LOGW("bk_carplay_set_auth_provider failed; session FSM stays AUTH_MISSING\r\n");
     }
+#else
+    /* Production / prebuilt builds do not embed development MFi test keys.
+     * Inject a hardware MFi coprocessor provider via bk_carplay_set_auth_provider()
+     * and bk_cp_airplay_set_auth_provider(). */
+    LOGI("No embedded SW test auth; waiting for external MFi auth provider\r\n");
+#endif
 
     init_display_hx8399c();
     if (s_display_ready && s_dpu != NULL) {

@@ -8,7 +8,7 @@ import argparse
 from pathlib import Path
 import shutil
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 import yaml
 
@@ -18,6 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools.bk_manifest import ManifestValidationError
 from tools.bk_prebuilt import DEFAULT_MANIFEST_REL, load_prebuilt_manifest
+from tools.package_prebuilt import scan_binary_for_secrets
 
 DEFAULT_RULES_REL = Path("prebuilt/export_rules.yaml")
 
@@ -29,8 +30,11 @@ def load_export_rules(path: Path) -> Dict[str, Any]:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise ManifestValidationError(f"Invalid export rules schema in {path}")
+    whitelist = data.get("sealed_component_whitelist")
     strip_paths = data.get("strip_paths")
     exclude_top = data.get("exclude_top_level")
+    if not isinstance(whitelist, list) or not whitelist or not all(isinstance(p, str) and p.strip() for p in whitelist):
+        raise ManifestValidationError(f"'sealed_component_whitelist' must be a non-empty list in {path}")
     if not isinstance(strip_paths, list) or not all(isinstance(p, str) and p.strip() for p in strip_paths):
         raise ManifestValidationError(f"'strip_paths' must be a list of relative paths in {path}")
     if not isinstance(exclude_top, list) or not all(isinstance(p, str) and p.strip() for p in exclude_top):
@@ -40,10 +44,25 @@ def load_export_rules(path: Path) -> Dict[str, Any]:
 
 def _is_under_any(rel_posix: str, prefixes: List[str]) -> bool:
     for prefix in prefixes:
-        norm = prefix.rstrip("/")
+        norm = prefix.strip().rstrip("/")
         if rel_posix == norm or rel_posix.startswith(norm + "/"):
             return True
     return False
+
+
+def _is_allowed_in_sealed_component(
+    rel_posix: str,
+    sealed_components: Set[str],
+    whitelist: List[str],
+) -> bool:
+    """For any path under components/<sealed>/, enforce strict whitelist."""
+    parts = rel_posix.split("/")
+    if len(parts) < 2 or parts[0] != "components" or parts[1] not in sealed_components:
+        return True
+    if len(parts) == 2:
+        return True
+    sub_rel = "/".join(parts[2:])
+    return _is_under_any(sub_rel, whitelist)
 
 
 def export_public_tree(
@@ -61,6 +80,8 @@ def export_public_tree(
     rules = load_export_rules(rules_path)
     manifest = load_prebuilt_manifest(manifest_path)
 
+    sealed_components: Set[str] = set(manifest["components"].keys())
+    whitelist: List[str] = [p.strip().rstrip("/") for p in rules["sealed_component_whitelist"]]
     strip_paths: List[str] = [p.strip().rstrip("/") for p in rules["strip_paths"]]
     exclude_top = set(rules["exclude_top_level"])
 
@@ -88,7 +109,9 @@ def export_public_tree(
                 if "__pycache__" in item.parts or item.suffix in {".pyc", ".pyo"}:
                     continue
                 rel = item.relative_to(src_root).as_posix()
-                if _is_under_any(rel, strip_paths):
+                if _is_under_any(rel, strip_paths) or not _is_allowed_in_sealed_component(
+                    rel, sealed_components, whitelist
+                ):
                     if item.is_file():
                         skipped_files += 1
                     continue
@@ -105,25 +128,40 @@ def export_public_tree(
     out_manifest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(manifest_path, out_manifest)
 
-    # Anti-leak verification: none of strip_paths may remain, and every prebuilt component keeps public API files.
+    # Anti-leak verification:
+    # 1) No stripped paths remain.
     leaked = [p for p in strip_paths if (out_dir / p).exists()]
     if leaked:
         raise ManifestValidationError(f"Export leak detected; stripped path(s) still exist: {leaked}")
 
-    for comp_name in sorted(manifest["components"].keys()):
+    # 2) Every sealed component keeps required public API files, zero .c files, and zero private key material.
+    for comp_name in sorted(sealed_components):
         comp_dir = out_dir / "components" / comp_name
         for req in ("CMakeLists.txt", "Kconfig", "include"):
             if not (comp_dir / req).exists():
                 raise ManifestValidationError(
                     f"Exported prebuilt component '{comp_name}' is missing required '{req}'"
                 )
+        leaked_c = sorted(str(p.relative_to(out_dir)) for p in comp_dir.rglob("*.c"))
+        if leaked_c:
+            raise ManifestValidationError(
+                f"Export leak detected; C source file(s) present under sealed component '{comp_name}': {leaked_c}"
+            )
+        for fpath in comp_dir.rglob("*"):
+            if fpath.is_file():
+                findings = scan_binary_for_secrets(fpath, src_root)
+                if findings:
+                    raise ManifestValidationError(
+                        f"Secret leak detected in exported file {fpath.relative_to(out_dir)}: {findings}"
+                    )
 
     return {
         "out_dir": str(out_dir),
         "copied_files": copied_files,
         "skipped_files": skipped_files,
         "stripped_paths": strip_paths,
-        "prebuilt_components": sorted(manifest["components"].keys()),
+        "sealed_component_whitelist": whitelist,
+        "prebuilt_components": sorted(sealed_components),
     }
 
 

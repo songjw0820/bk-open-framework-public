@@ -201,7 +201,7 @@ python3 tools/export_public_tree.py --out-dir /tmp/bk-open-framework-public --cl
 1. **单向同步**：所有代码改动仅在内部源码仓提交，对外仓由导出流水线生成；外部 PR 先合入内部仓再导出。
 2. **重封触发条件**：修改了 `bk_net_diag` / `bk_carplay` 源码或公开头文件（同步维护对应 `exports.sym`）、或升级 `bk_avdk_smp` SDK / `sdk_patches/` 时，必须重跑封库并发布新版本 GitHub Release（先发 Release 资产、再推送更新后的 `prebuilt/manifest.yaml` 到对外仓）。
 3. **仅改开源部分**：仅修改示例、板级或其他开源组件时，直接重新导出公开树即可，无需重封 `.a`。
-4. **崩溃栈还原**：保留对应版本的 `dist/prebuilt/debug/<soc>/<comp>/lib<comp>.debug.a`（CI 归档保留 90 天），结合 `app.elf` 使用 `arm-none-eabi-addr2line` 反查源码行号。
+4. **崩溃栈还原**：CI 在内部 Artifacts（保留 90 天）中归档对应版本的未裁剪 `app.elf`、`app.map` 及 `lib<comp>.merged.debug`，定位现场崩溃地址时使用 `arm-none-eabi-addr2line -e app.elf <PC>` 还原精确源码行号。
 
 ---
 

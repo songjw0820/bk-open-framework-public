@@ -10,8 +10,6 @@ usbh_get_hport_active_config_index
 # Public bk_carplay_* APIs
 bk_carplay_advance_state
 bk_carplay_auth_status_name
-bk_carplay_auth_sw_get
-bk_carplay_auth_sw_init
 bk_carplay_config_default_hx8399c
 bk_carplay_create
 bk_carplay_destroy

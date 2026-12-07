@@ -12,11 +12,14 @@ import shutil
 import tarfile
 import tempfile
 from typing import Any, Dict, Iterable, List, Optional
+from urllib.parse import urlparse
 import urllib.request
 
 import yaml
 
 from tools.bk_manifest import ManifestValidationError
+
+GITHUB_AUTH_HOSTS = frozenset({"github.com", "api.github.com"})
 
 FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -115,14 +118,48 @@ def resolve_archive_source(
     return ("url", entry["url"])
 
 
-def _download_url(url: str, dest_file: Path, token: Optional[str] = None) -> None:
+def _is_github_auth_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() in GITHUB_AUTH_HOSTS
+
+
+class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization header whenever redirecting across hosts/schemes/ports."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_p = urlparse(req.full_url)
+        new_p = urlparse(new_req.full_url)
+        same_origin = (
+            old_p.scheme.lower() == new_p.scheme.lower()
+            and (old_p.hostname or "").lower() == (new_p.hostname or "").lower()
+            and old_p.port == new_p.port
+        )
+        if not same_origin:
+            for key in list(new_req.headers.keys()):
+                if key.lower() == "authorization":
+                    del new_req.headers[key]
+            for key in list(new_req.unredirected_hdrs.keys()):
+                if key.lower() == "authorization":
+                    del new_req.unredirected_hdrs[key]
+        return new_req
+
+
+def build_download_request(url: str, token: Optional[str] = None) -> urllib.request.Request:
     headers = {"User-Agent": "bk-open-framework-fetch/1"}
-    if token:
+    if token and _is_github_auth_url(url):
         headers["Authorization"] = f"Bearer {token}"
         if "/releases/assets/" in url:
             headers["Accept"] = "application/octet-stream"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=60) as resp, dest_file.open("wb") as out:
+    return urllib.request.Request(url, headers=headers)
+
+
+def _download_url(url: str, dest_file: Path, token: Optional[str] = None) -> None:
+    req = build_download_request(url, token=token)
+    opener = urllib.request.build_opener(_StripAuthRedirectHandler())
+    with opener.open(req, timeout=60) as resp, dest_file.open("wb") as out:
         shutil.copyfileobj(resp, out)
 
 
@@ -179,6 +216,12 @@ def verify_extracted_component(
         raise ManifestValidationError(
             f"ABI manifest SDK SHA mismatch for '{comp_name}': "
             f"expected {manifest['sdk_peeled_commit_sha']}, got {abi.get('sdk_peeled_commit_sha')!r}"
+        )
+
+    abi_macros = abi.get("compile_macros")
+    if isinstance(abi_macros, dict) and abi_macros.get("CONFIG_BK_OF_CARPLAY_EMBED_SW_TEST_AUTH") == "1":
+        raise ManifestValidationError(
+            f"Refusing prebuilt '{comp_name}': ABI manifest reports embedded development test auth enabled"
         )
 
     expected_lib_sha = abi.get("library_sha256")

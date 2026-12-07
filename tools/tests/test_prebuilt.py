@@ -16,6 +16,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools.bk_manifest import ManifestValidationError
 from tools.bk_prebuilt import (
+    _StripAuthRedirectHandler,
+    build_download_request,
     compute_file_sha256,
     fetch_prebuilt_components,
     load_prebuilt_manifest,
@@ -23,9 +25,12 @@ from tools.bk_prebuilt import (
 )
 from tools.export_public_tree import export_public_tree, load_export_rules
 from tools.package_prebuilt import (
+    EC_PKCS8_OID_BYTES,
+    EC_PRIVKEY_OCTET32_MARKER,
     create_deterministic_tarball,
     parse_exports_file,
     parse_global_defined_symbols,
+    scan_binary_for_secrets,
 )
 
 
@@ -78,11 +83,13 @@ class TestPrebuiltTooling(unittest.TestCase):
         self.assertIn("bk_cp_ntb16_parse", cp_exports)
         self.assertIn("apple_usbmux_class_info", cp_exports)
         self.assertIn("usbh_get_hport_active_config_index", cp_exports)
+        self.assertNotIn("bk_carplay_auth_sw_init", cp_exports)
+        self.assertNotIn("bk_carplay_auth_sw_get", cp_exports)
 
         rules = load_export_rules(REPO_ROOT / "prebuilt" / "export_rules.yaml")
-        self.assertIn("components/bk_net_diag/src", rules["strip_paths"])
-        self.assertIn("components/bk_carplay/src", rules["strip_paths"])
-        self.assertIn("components/bk_carplay/airplay", rules["strip_paths"])
+        self.assertIn("include", rules["sealed_component_whitelist"])
+        self.assertIn(".github/workflows/release-prebuilt.yml", rules["strip_paths"])
+        self.assertIn(".github/workflows/sync-public.yml", rules["strip_paths"])
 
     def test_parse_global_defined_symbols(self):
         nm_out = (
@@ -234,6 +241,111 @@ class TestPrebuiltTooling(unittest.TestCase):
                     manifest_path=REPO_ROOT / "prebuilt" / "manifest.yaml",
                     clean_out=True,
                 )
+
+    def test_download_auth_limited_to_github_and_stripped_on_cross_origin_redirect(self):
+        gh_req = build_download_request(
+            "https://github.com/songjw0820/bk-open-framework-public/releases/download/v1/a.tar.gz",
+            token="secret-tok",
+        )
+        self.assertEqual(gh_req.get_header("Authorization"), "Bearer secret-tok")
+
+        mirror_req = build_download_request("https://mirror.example.com/a.tar.gz", token="secret-tok")
+        self.assertIsNone(mirror_req.get_header("Authorization"))
+
+        handler = _StripAuthRedirectHandler()
+        cdn_req = handler.redirect_request(
+            gh_req,
+            fp=None,
+            code=302,
+            msg="Found",
+            headers={},
+            newurl="https://objects.githubusercontent.com/github-production-release-asset/a.tar.gz",
+        )
+        self.assertIsNotNone(cdn_req)
+        self.assertIsNone(cdn_req.get_header("Authorization"))
+        self.assertNotIn("Authorization", cdn_req.unredirected_hdrs)
+
+        same_origin_req = handler.redirect_request(
+            gh_req,
+            fp=None,
+            code=302,
+            msg="Found",
+            headers={},
+            newurl="https://github.com/songjw0820/other",
+        )
+        self.assertEqual(same_origin_req.get_header("Authorization"), "Bearer secret-tok")
+
+    def test_secret_scanner_detects_pem_and_pkcs8_and_passes_clean_blob(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean = root / "clean.a"
+            clean.write_bytes(b"!<arch>\nnormal object bytes without secrets\n")
+            self.assertEqual(scan_binary_for_secrets(clean, repo_root=root), [])
+
+            pem = root / "pem.a"
+            pem.write_bytes(b"header-----BEGIN PRIVATE KEY-----\nMII...")
+            self.assertTrue(scan_binary_for_secrets(pem, repo_root=root))
+
+            pkcs8 = root / "pkcs8.a"
+            pkcs8.write_bytes(b"\x00\x30\x81\x87" + EC_PKCS8_OID_BYTES + b"\x00\x01" + EC_PRIVKEY_OCTET32_MARKER + b"\xaa" * 32)
+            self.assertTrue(scan_binary_for_secrets(pkcs8, repo_root=root))
+
+    def test_whitelist_export_blocks_unknown_subdir_under_sealed_component(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_src = root / "src_repo"
+            (fake_src / "components" / "bk_net_diag" / "include").mkdir(parents=True)
+            (fake_src / "components" / "bk_net_diag" / "include" / "bk_net_diag.h").write_text("int x;\n", encoding="utf-8")
+            (fake_src / "components" / "bk_net_diag" / "CMakeLists.txt").write_text("# cmake\n", encoding="utf-8")
+            (fake_src / "components" / "bk_net_diag" / "Kconfig").write_text("# kconfig\n", encoding="utf-8")
+            (fake_src / "components" / "bk_net_diag" / "certs").mkdir(parents=True)
+            (fake_src / "components" / "bk_net_diag" / "certs" / "dev_key.pem").write_text("SECRET", encoding="utf-8")
+
+            manifest = root / "manifest.yaml"
+            manifest.write_text(
+                yaml.safe_dump(
+                    {
+                        "schema_version": 1,
+                        "sdk_peeled_commit_sha": "584b947920c414230f9909375f008e7d6a2c6c6b",
+                        "toolchain_version": "arm-none-eabi-gcc 14.3.1",
+                        "components": {
+                            "bk_net_diag": {
+                                "version": "0.2.0",
+                                "soc": "bk7259",
+                                "archive": "bk_net_diag.tar.gz",
+                                "url": "https://github.com/o/r/releases/download/v/bk_net_diag.tar.gz",
+                                "sha256": "0" * 64,
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_dir = root / "exported"
+            export_public_tree(
+                src_root=fake_src,
+                out_dir=out_dir,
+                rules_path=REPO_ROOT / "prebuilt" / "export_rules.yaml",
+                manifest_path=manifest,
+                clean_out=True,
+            )
+            self.assertFalse((out_dir / "components" / "bk_net_diag" / "certs").exists())
+            self.assertTrue((out_dir / "components" / "bk_net_diag" / "include" / "bk_net_diag.h").is_file())
+
+    def test_workflow_security_and_concurrency_invariants(self):
+        rel_path = REPO_ROOT / ".github" / "workflows" / "release-prebuilt.yml"
+        sync_path = REPO_ROOT / ".github" / "workflows" / "sync-public.yml"
+        if not rel_path.is_file() or not sync_path.is_file():
+            self.skipTest("internal release/sync workflows are stripped in public export")
+        rel_wf = rel_path.read_text(encoding="utf-8")
+        sync_wf = sync_path.read_text(encoding="utf-8")
+        self.assertNotIn("--clobber", rel_wf)
+        self.assertNotIn("x-access-token:${", rel_wf)
+        self.assertNotIn("x-access-token:${", sync_wf)
+        self.assertIn("group: public-repo-publish", rel_wf)
+        self.assertIn("group: public-repo-publish", sync_wf)
+        self.assertNotIn("HEAD~1", sync_wf)
+        self.assertIn("BEFORE_SHA", sync_wf)
 
 
 if __name__ == "__main__":

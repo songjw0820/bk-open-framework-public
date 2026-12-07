@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-# Paths stripped when exporting the internal source tree to the public/delivery repo.
+# Export rules for generating the public/delivery repository tree from internal sources.
 schema_version: 1
+# Strict whitelist inside each component listed in prebuilt/manifest.yaml.
+# Anything outside this whitelist under components/<sealed_comp>/ is NEVER exported.
+sealed_component_whitelist:
+  - CMakeLists.txt
+  - Kconfig
+  - exports.sym
+  - NOTICE
+  - README.md
+  - README_CN.md
+  - include
+# Additional internal-only paths stripped from the exported tree.
 strip_paths:
-  - components/bk_net_diag/src
-  - components/bk_net_diag/tests
-  - components/bk_carplay/src
-  - components/bk_carplay/airplay
-  - components/bk_carplay/airplay_compat
-  - components/bk_carplay/tests
   - .github/workflows/release-prebuilt.yml
   - .github/workflows/sync-public.yml
 exclude_top_level:

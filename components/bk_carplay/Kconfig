@@ -21,4 +21,13 @@ menu "BK Open Framework CarPlay"
             Install a temporary netif tap that logs the first few NCM
             frames. Off in normal firmware.
 
+    config BK_OF_CARPLAY_EMBED_SW_TEST_AUTH
+        bool "Embed internal development software P-256 test auth (NOT for release)"
+        depends on BK_OF_CARPLAY_ENABLE
+        default n
+        help
+            Internal bring-up only. Keep disabled when packaging prebuilt
+            libraries or building production firmware; inject a compliant
+            hardware MFi coprocessor via bk_carplay_set_auth_provider().
+
 endmenu

@@ -19,10 +19,12 @@ if(COMMAND armino_component_register)
                 "src/bk_carplay_lockdown.c"
                 "src/bk_carplay_video_hw.c"
                 "src/bk_carplay_airplay_net.c"
-                "src/bk_carplay_auth_sw.c"
                 "src/bk_carplay_airplay_shims.c"
                 ${airplay_srcs}
             )
+            if(CONFIG_BK_OF_CARPLAY_EMBED_SW_TEST_AUTH)
+                list(APPEND srcs "src/bk_carplay_auth_sw.c")
+            endif()
         endif()
         armino_component_register(
             SRCS "${srcs}"
@@ -35,6 +37,11 @@ if(COMMAND armino_component_register)
             target_compile_definitions(${COMPONENT_LIB} PUBLIC
                 CONFIG_TAB5_VIDEO_PROFILE_HEIGHT=1024
             )
+            if(CONFIG_BK_OF_CARPLAY_EMBED_SW_TEST_AUTH)
+                target_compile_definitions(${COMPONENT_LIB} PUBLIC
+                    BK_OF_CARPLAY_HAS_AUTH_SW=1
+                )
+            endif()
             target_compile_definitions(${COMPONENT_LIB} PRIVATE
                 ESP_PLATFORM=1
                 CONFIG_AIRPLAY_PAIRING_CODE="3939"

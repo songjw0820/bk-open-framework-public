@@ -29,6 +29,90 @@ from tools.bk_prebuilt import compute_file_sha256
 DEFAULT_DOCKER_IMAGE = "bekencorp/armino-idk:1.5"
 DEFAULT_CONTAINER_TOOLCHAIN = "/opt/arm-gnu-toolchain-14.3.rel1-x86_64-arm-none-eabi/bin"
 NM_LINE_RE = re.compile(r"^[0-9a-fA-F]+\s+([A-Za-z?])\s+(\S+)$")
+HEX_BYTE_RE = re.compile(r"0x([0-9a-fA-F]{2})")
+# ASN.1 OID 1.2.840.10045.2.1 (id-ecPublicKey) + OCTET STRING(32) marker in EC PKCS#8 keys
+EC_PKCS8_OID_BYTES = bytes.fromhex("06072a8648ce3d0201")
+EC_PRIVKEY_OCTET32_MARKER = bytes.fromhex("0420")
+PEM_PRIVKEY_MARKERS = (
+    b"-----BEGIN PRIVATE KEY-----",
+    b"-----BEGIN EC PRIVATE KEY-----",
+    b"-----BEGIN RSA PRIVATE KEY-----",
+    b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+)
+RECORDED_SDKCONFIG_MACROS = (
+    "CONFIG_BK_OF_CARPLAY_EMBED_SW_TEST_AUTH",
+    "CONFIG_BK_CP_DEBUG_NCM_TAP",
+    "CONFIG_LWIP_IPV6",
+    "CONFIG_PSRAM_MEM_SLAB_CODED_ADDR",
+    "CONFIG_PSRAM_MEM_SLAB_CODED_SIZE",
+    "CONFIG_PSRAM_MEM_SLAB_UNCODED_ADDR",
+    "CONFIG_PSRAM_MEM_SLAB_UNCODED_SIZE",
+)
+
+
+def extract_c_array_bytes(header_path: Path, array_name: str) -> bytes:
+    """Extract hex byte initializer of a C array (without logging its content)."""
+    if not header_path.is_file():
+        return b""
+    text = header_path.read_text(encoding="utf-8", errors="ignore")
+    m = re.search(rf"\b{re.escape(array_name)}\s*\[\s*\]\s*=\s*\{{(.*?)\}};", text, re.DOTALL)
+    if not m:
+        return b""
+    return bytes(int(h, 16) for h in HEX_BYTE_RE.findall(m.group(1)))
+
+
+def scan_binary_for_secrets(binary_path: Path, repo_root: Path = REPO_ROOT) -> List[str]:
+    """Fail-closed scanner ensuring no private key / MFi test key material leaks into a .a."""
+    blob = binary_path.read_bytes()
+    findings: List[str] = []
+
+    for marker in PEM_PRIVKEY_MARKERS:
+        if marker in blob:
+            findings.append(f"PEM private key marker found in {binary_path.name}")
+
+    # Check PKCS#8 EC private key pattern (OID + 04 20 within a 64-byte window)
+    start = 0
+    while True:
+        idx = blob.find(EC_PKCS8_OID_BYTES, start)
+        if idx == -1:
+            break
+        window = blob[idx : idx + 64]
+        if EC_PRIVKEY_OCTET32_MARKER in window:
+            findings.append(f"PKCS#8 EC private key ASN.1 sequence found in {binary_path.name}")
+            break
+        start = idx + 1
+
+    # Exact byte match against internal development MFi test key if source header is present
+    auth_header = repo_root / "components" / "bk_carplay" / "src" / "bk_carplay_auth_sw_data.h"
+    pk8_bytes = extract_c_array_bytes(auth_header, "k_mfi_identity_pk8")
+    if len(pk8_bytes) >= 32:
+        # Check last 32 bytes (raw scalar region) and full PKCS#8 buffer
+        if pk8_bytes in blob or pk8_bytes[-32:] in blob:
+            findings.append(f"Internal development MFi test private key found in {binary_path.name}")
+
+    return findings
+
+
+def collect_compile_macros(component: str, build_ap_dir: Path, repo_root: Path = REPO_ROOT) -> Dict[str, str]:
+    """Capture compile-time macros baked into the static library for abi_manifest.json."""
+    macros: Dict[str, str] = {}
+    sdkconfig_h = build_ap_dir / "config" / "sdkconfig.h"
+    if sdkconfig_h.is_file():
+        text = sdkconfig_h.read_text(encoding="utf-8", errors="ignore")
+        for name in RECORDED_SDKCONFIG_MACROS:
+            m = re.search(rf"^\s*#define\s+{re.escape(name)}\s+(.+?)\s*$", text, re.MULTILINE)
+            if m:
+                macros[name] = m.group(1).strip()
+
+    if component == "bk_carplay":
+        cmake_file = repo_root / "components" / "bk_carplay" / "CMakeLists.txt"
+        if cmake_file.is_file():
+            ctext = cmake_file.read_text(encoding="utf-8", errors="ignore")
+            for macro_name in ("CONFIG_TAB5_VIDEO_PROFILE_HEIGHT", "CONFIG_AIRPLAY_PAIRING_CODE"):
+                m = re.search(rf"\b{macro_name}=([^\s)]+)", ctext)
+                if m:
+                    macros[macro_name] = m.group(1).strip().strip('"')
+    return macros
 
 
 def parse_exports_file(path: Path) -> List[str]:
@@ -71,8 +155,9 @@ def _run_binutils_pipeline(
     out_lib: Path,
     toolchain_dir: str,
     docker_image: Optional[str],
+    debug_sym_out: Optional[Path] = None,
 ) -> tuple[str, List[str]]:
-    """Strip debug info, localize non-exported globals, and verify exported symbols."""
+    """Merge objects with ld -r, strip debug info, localize non-exported globals, and verify symbols."""
     with tempfile.TemporaryDirectory(prefix="bk_pkg_prebuilt_") as tmp_str:
         tmp_dir = Path(tmp_str)
         work_in = tmp_dir / input_lib.name
@@ -80,6 +165,7 @@ def _run_binutils_pipeline(
         exports_file = tmp_dir / "exports.sym"
         exports_file.write_text("\n".join(exports_list) + "\n", encoding="utf-8")
         work_out = tmp_dir / out_lib.name
+        work_debug_sym = tmp_dir / "merged.debug"
         ver_file = tmp_dir / "toolchain_version.txt"
         nm_after_file = tmp_dir / "nm_after.txt"
         sections_after_file = tmp_dir / "sections_after.txt"
@@ -111,6 +197,7 @@ def _run_binutils_pipeline(
                 f'merged={shlex.quote(base + "/merged.o")}',
                 '"$TC_LD" -r -o "$merged" "${objs[@]}"',
                 f'"$TC_OBJCOPY" --keep-global-symbols={shlex.quote(base + "/exports.sym")} "$merged"',
+                f'"$TC_OBJCOPY" --only-keep-debug "$merged" {shlex.quote(base + "/merged.debug")}',
                 '"$TC_STRIP" --strip-debug --strip-unneeded "$merged"',
                 f'rm -f {shlex.quote(base + "/" + work_out.name)}',
                 f'"$TC_AR" rcsD {shlex.quote(base + "/" + work_out.name)} "$merged"',
@@ -157,6 +244,9 @@ def _run_binutils_pipeline(
 
         out_lib.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(work_out, out_lib)
+        if debug_sym_out is not None and work_debug_sym.is_file():
+            debug_sym_out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(work_debug_sym, debug_sym_out)
         toolchain_ver = ver_file.read_text(encoding="utf-8").strip()
         return toolchain_ver, sorted(actual_globals)
 
@@ -297,6 +387,21 @@ def main(argv: list[str] | None = None) -> int:
     debug_dir.mkdir(parents=True, exist_ok=True)
     debug_backup = debug_dir / f"lib{comp}.debug.a"
     shutil.copy2(input_lib, debug_backup)
+    debug_sym_path = debug_dir / f"lib{comp}.merged.debug"
+
+    # Also archive unstripped app.elf and app.map from the same build for PC -> addr2line lookup
+    for extra_name in ("app.elf", "app.map"):
+        extra_src = default_build_ap / extra_name
+        if extra_src.is_file():
+            shutil.copy2(extra_src, debug_dir / extra_name)
+
+    compile_macros = collect_compile_macros(comp, default_build_ap, REPO_ROOT)
+    if comp == "bk_carplay" and compile_macros.get("CONFIG_BK_OF_CARPLAY_EMBED_SW_TEST_AUTH") == "1":
+        print(
+            "ERROR: Refusing to package bk_carplay with CONFIG_BK_OF_CARPLAY_EMBED_SW_TEST_AUTH=1",
+            file=sys.stderr,
+        )
+        return 1
 
     with tempfile.TemporaryDirectory(prefix="bk_pkg_stage_") as stage_str:
         stage_dir = Path(stage_str)
@@ -307,7 +412,14 @@ def main(argv: list[str] | None = None) -> int:
             out_lib=stripped_lib,
             toolchain_dir=toolchain_dir,
             docker_image=docker_image,
+            debug_sym_out=debug_sym_path,
         )
+        secret_findings = scan_binary_for_secrets(stripped_lib, REPO_ROOT)
+        if secret_findings:
+            for item in secret_findings:
+                print(f"ERROR: SECRET LEAK DETECTED: {item}", file=sys.stderr)
+            return 1
+
         lib_sha = compute_file_sha256(stripped_lib)
         abi_manifest: Dict[str, Any] = {
             "schema_version": 1,
@@ -317,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             "sdk_peeled_commit_sha": sdk_sha,
             "sdk_patches_manifest_sha256": patches_sha,
             "toolchain_version": toolchain_ver,
+            "compile_macros": compile_macros,
             "library_file": f"lib{comp}.a",
             "library_sha256": lib_sha,
             "exported_symbols": actual_symbols,
