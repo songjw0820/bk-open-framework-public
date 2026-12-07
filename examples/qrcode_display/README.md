@@ -52,4 +52,4 @@ PASS: example qrcode_display
 
 | 命令 | 说明 |
 | --- | --- |
-| `ap_cmd qr <text>` | 动态重新生成并刷新屏幕二维码（例如 `ap_cmd qr https://github.com/songjw0820/bk-open-framework-public`） |
+| `ap_cmd qr <text>` | 动态重新生成并刷新屏幕二维码（例如 `ap_cmd qr https://github.com/songjw0820/bk-open-framework`） |
