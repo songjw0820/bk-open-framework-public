@@ -1,6 +1,6 @@
 # BK Open Framework
 
-[![CI](https://github.com/songjw0820/bk-open-framework/actions/workflows/build.yml/badge.svg)](https://github.com/songjw0820/bk-open-framework/actions/workflows/build.yml)
+[![CI](https://github.com/songjw0820/bk-open-framework-public/actions/workflows/build.yml/badge.svg)](https://github.com/songjw0820/bk-open-framework-public/actions/workflows/build.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Optional CarPlay: GPL-3.0](https://img.shields.io/badge/bk__carplay-GPL--3.0--or--later-orange.svg)](components/bk_carplay/NOTICE)
 [![Chips](https://img.shields.io/badge/Chips-BK7259%20%7C%20BK7258-brightgreen.svg)](#平台-profile)
@@ -103,8 +103,8 @@ flowchart TB
 ### 1. 环境准备与 Host 测试
 
 ```bash
-git clone https://github.com/songjw0820/bk-open-framework.git
-cd bk-open-framework
+git clone https://github.com/songjw0820/bk-open-framework-public.git
+cd bk-open-framework-public
 
 python3 -m venv .venv
 . .venv/bin/activate
