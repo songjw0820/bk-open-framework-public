@@ -47,14 +47,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libopus-dev
 
-      - name: Run Python tool unit tests
-        run: python3 -m unittest discover -s tools/tests -v
-
       - name: Fetch prebuilt archives if any sealed component is sourceless
         run: |
+          # doctor (invoked by the unit tests below and by the manifest step)
+          # requires extracted .a files when sealed component sources are absent.
           if [ -f prebuilt/manifest.yaml ] && { [ ! -d components/bk_net_diag/src ] || [ ! -d components/bk_carplay/src ]; }; then
             ./tools/bk fetch-prebuilt
           fi
+
+      - name: Run Python tool unit tests
+        run: python3 -m unittest discover -s tools/tests -v
 
       - name: Validate platform manifests
         run: |
